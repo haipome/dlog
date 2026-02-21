@@ -1,5 +1,5 @@
 /*
- * Description: a log lib with cache, writen by damon
+ * Description: a log lib with cache, written by damon
  *     History: yang@haipo.me, 2013/05/20, created
  */
 
@@ -21,7 +21,7 @@
  * 1. catch the SIGSEGV signal with flag SA_RESETHAND, and call dlog_flush_all
  *    in the signal process function to make sure log buffer are write into file.
  *
- * 2. call dlog_check_all in the main loop or in timer, to helog write log to file
+ * 2. call dlog_check_all in the main loop or in timer, to help write log to file
  *    as soon as possible.
  */
 
@@ -100,7 +100,7 @@ void dlog_syslog(const char *fmt, ...);
 /* log stack backtrace */
 void dlog_backtrace(dlog_t *log);
 
-/* check log, helog write log to file as soon as possible */
+/* check log, help write log to file as soon as possible */
 void dlog_check(dlog_t *log, struct timeval *tv);
 void dlog_check_all(void);
 

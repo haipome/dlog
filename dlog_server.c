@@ -155,7 +155,7 @@ int main(int argc, char *argv[])
 
     if (in_daemon) {
         if (daemon(true, true))
-            error(1, errno, "deamon fail");
+            error(1, errno, "daemon fail");
     }
 
     dlog_t *lp = dlog_init(base_name, shift_type | DLOG_USE_FORK, max_size, log_num, keep_time);

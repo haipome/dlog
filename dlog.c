@@ -1,5 +1,5 @@
 /*
- * Description: a log lib with cache, writen by damon
+ * Description: a log lib with cache, written by damon
  *     History: yang@haipo.me, 2013/05/20, created
  */
 
@@ -28,18 +28,18 @@
 # include <netinet/in.h>
 # include <arpa/inet.h>
 
-# include "ut_log.h"
+# include "dlog.h"
 
 dlog_t   *default_dlog;
 int       default_dlog_flag = 0xff;
 
 dlog_on_fatal_cb dlog_on_fatal;
 
-# define WRITE_INTERVAL_IN_USEC (10 * 1000)     /* 100 ms */
+# define WRITE_INTERVAL_IN_USEC (10 * 1000)     /* 10 ms */
 # define WRITE_BUFFER_CHECK_LEN (32 * 1024)     /* 32 KB */
 # define WRITE_BUFFER_LEN       (64 * 1024)     /* 64 KB */
 
-/* all opened log is in a list, vist by log_list_head */
+/* all opened log is in a list, visited via log_list_head */
 static dlog_t *log_list_head = NULL;
 
 /* use to make sure dlog_atexit only call once */
@@ -281,7 +281,7 @@ static int flush_log(dlog_t *log, struct timeval *now)
             int sockfd = socket(AF_INET, SOCK_DGRAM, 0);
             if (sockfd < 0) {
                 ret_val = -1;
-                goto end_lable;
+                goto end_label;
             }
             log->sockfd = sockfd;
         }
@@ -292,7 +292,7 @@ static int flush_log(dlog_t *log, struct timeval *now)
                 log->external_sockfd = 0;
             }
             ret_val = -1;
-            goto end_lable;
+            goto end_label;
         }
     } else {
         get_log_name(log, now);
@@ -302,17 +302,17 @@ static int flush_log(dlog_t *log, struct timeval *now)
         int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT, 0664);
         if (fd < 0) {
             ret_val = -1;
-            goto end_lable;
+            goto end_label;
         }
         n = write_in_full(fd, log->buf, log->write_len);
         close(fd);
         if (n < 0) {
             ret_val = -1;
-            goto end_lable;
+            goto end_label;
         }
     }
 
-end_lable:
+end_label:
     log->write_len = 0;
     log->last_write = *now;
 
@@ -398,7 +398,7 @@ dlog_t *dlog_init(const char *base_name, int flag, size_t max_size, int log_num,
         }
     }
     if (!remote_log && (flag < DLOG_SHIFT_BY_SIZE || flag > DLOG_SHIFT_BY_DAY))
-        return NULL;
+        return dlog_free(log);
 
     log->name = malloc(strlen(base_name) + 30);
     log->buf_len = WRITE_BUFFER_LEN;
@@ -505,13 +505,13 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
     ssize_t n = 0;
     char *p = log->buf + log->write_len;
     size_t cache_len = log->buf_len - log->write_len;
-    char *timestmap;
+    char *timestamp;
     struct timeval now;
     gettimeofday(&now, NULL);
 
     if (!log->no_timestamp) {
-        timestmap = timeval_str(&now);
-        ret = snprintf(p, cache_len, "[%s] ", timestmap);
+        timestamp = timeval_str(&now);
+        ret = snprintf(p, cache_len, "[%s] ", timestamp);
         if (ret < 0)
             return -1;
         cache_len -= ret;
@@ -535,7 +535,7 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
             if (fp == NULL)
                 return -2;
             if (!log->no_timestamp) {
-                fprintf(fp, "[%s] ", timestmap);
+                fprintf(fp, "[%s] ", timestamp);
             }
             vfprintf(fp, fmt, ap);
             fprintf(fp, "\n");
@@ -571,7 +571,9 @@ int dlog(dlog_t *log, const char *fmt, ...)
 int dlogv(dlog_t *log, const char *fmt, va_list ap)
 {
     pthread_mutex_lock(&log->lock);
-    return inner_dlog(log, fmt, ap);
+    int ret = inner_dlog(log, fmt, ap);
+    pthread_mutex_unlock(&log->lock);
+    return ret;
 }
 
 void dlog_stderr(const char *fmt, ...)
@@ -591,6 +593,8 @@ void dlog_syslog(const char *fmt, ...)
 {
     char exe_path[PATH_MAX];
     ssize_t ret = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (ret < 0)
+        ret = 0;
     exe_path[ret] = 0;
 
     openlog(basename(exe_path), LOG_PERROR | LOG_PID, LOG_DAEMON);
@@ -770,7 +774,7 @@ int dlog_set_sockfd(dlog_t *log, int fd)
 void dlog_level_up(void)
 {
     int i;
-    for (i = 0; i <= 7; ++i) {
+    for (i = 0; i <= 8; ++i) {
         int mask = 0x1 << i;
         if ((default_dlog_flag & mask) == 0) {
             default_dlog_flag |= mask;
@@ -782,7 +786,7 @@ void dlog_level_up(void)
 void dlog_level_down(void)
 {
     int i;
-    for (i = 7; i >= 0; --i) {
+    for (i = 8; i >= 0; --i) {
         int mask = 0x1 << i;
         if (default_dlog_flag & mask) {
             default_dlog_flag &= ~mask;
