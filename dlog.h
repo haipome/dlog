@@ -18,7 +18,7 @@
 /*
  * To use this log library, you have two more things need to do.
  *
- * 1. catch the SIGSEGV signal with flag SA_RESETHAND, and call dlog_flush_all
+ * 1. catch the SIGSEGV signal with flag SA_RESETHAND, and call dlog_flush_all_signal
  *    in the signal process function to make sure log buffer are write into file.
  *
  * 2. call dlog_check_all in the main loop or in timer, to help write log to file
@@ -40,14 +40,16 @@ typedef struct {
     size_t              buf_len;
     size_t              write_len;
     int                 shift_type;
-    time_t              last_shift;
-    int                 use_fork;
     int                 no_cache;
     int                 no_timestamp;
     size_t              max_size;
     int                 log_num;
     int                 keep_time;
     time_t              last_unlink;
+    char                last_expire[16];
+    time_t              time_sec;
+    char                time_str[32];
+    size_t              fail_count;     /* count of flush fail, the log in buffer is dropped */
     int                 remote_log;
     int                 sockfd;
     int                 external_sockfd;
@@ -59,13 +61,17 @@ typedef struct {
 
 /* flags  */
 
-/* when remove expire log file or shift log file, fork a new process to do those job. */
+/* deprecated: shift and remove log files are always done in the calling process now, this flag is ignored. */
 # define DLOG_USE_FORK      0x10000
 
 /* use DLOG_NO_CACHE with flag, log will write to file immediately. */
 # define DLOG_NO_CACHE      0x20000
 
-/* also set base_name as a pointer to struct sockaddr_in, log will be send to remote addr. */
+/*
+ * also set base_name as a pointer to struct sockaddr_in, log will be send to remote addr.
+ * a base_name like "127.0.0.1:9000" (with ':' and without '/') is also a remote addr.
+ * every flush is one udp datagram, a single line larger than 65507 bytes is truncated.
+ */
 # define DLOG_REMOTE_LOG    0x40000
 
 /* don't prepend timestamp to every message */
@@ -73,9 +79,9 @@ typedef struct {
 
 /*
  * example:
- * dlog_init("test", DLOG_SHIFT_BY_DAY | DLOG_USE_FORK, 1000 * 1000 * 1000, 0, 30);
+ * dlog_init("test", DLOG_SHIFT_BY_DAY, 1000 * 1000 * 1000, 0, 30);
  * this create a dlog_t handler, which log file name start with test, max size of per
- * log file is 1G, use new process shift and remove log files, keep log files 30 days.
+ * log file is 1G, keep log files 30 days.
  *
  * fail return NULL.
  */
@@ -108,6 +114,13 @@ void dlog_check_all(void);
 void dlog_flush(dlog_t *log);
 void dlog_flush_all(void);
 
+/*
+ * flush all log in a signal handler like SIGSEGV. it only use async-signal-safe
+ * functions and never block on a lock, log may be written twice if the process
+ * continue to run after the signal handler.
+ */
+void dlog_flush_all_signal(void);
+
 /* close a log object */
 int dlog_fini(dlog_t *log);
 
@@ -126,11 +139,18 @@ int dlog_opened_num(void);
 extern dlog_t   *default_dlog;
 extern int       default_dlog_flag;
 
+/*
+ * if dlog_on_fatal is set, log_fatal call it as dlog_on_fatal("%s", message),
+ * message longer than 4096 bytes is truncated.
+ */
 typedef int (*dlog_on_fatal_cb)(const char *fmt, ...);
 extern dlog_on_fatal_cb dlog_on_fatal;
 
+/* used by log_fatal: log to default_dlog (or syslog) and call dlog_on_fatal */
+void dlog_fatal(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
+
 /* read flag from string like: error, info, NOTICE  DEBUG */
-int dlog_read_flag(char *str);
+int dlog_read_flag(const char *str);
 
 void dlog_level_up(void);
 void dlog_level_down(void);
@@ -161,10 +181,7 @@ enum {
 
 # define log_fatal(fmt, args...) do { \
     if (default_dlog_flag & DLOG_FATAL) { \
-        loga("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
-        if (dlog_on_fatal) { \
-            dlog_on_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
-        } \
+        dlog_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 

@@ -43,12 +43,13 @@ void print_help(void)
     printf("\t-n --num  log_num\n");
     printf("\t-k --keep keep_time\n\n");
     printf("\t-p --port port\n");
+    printf("\t-l --listen ip (default: all addresses)\n");
     printf("\t-a --addr\n");
     printf("\t-d --daemon\n\n");
     printf("<damonyang@tencent.com>\n");
 }
 
-int running;
+volatile sig_atomic_t running;
 void sig_handle(int signo)
 {
     switch (signo) {
@@ -61,7 +62,7 @@ void sig_handle(int signo)
 int strtotype(char *type)
 {
     size_t len = strlen(type);
-    int i;
+    size_t i;
     for (i = 0; i < len; ++i)
         type[i] = tolower(type[i]);
 
@@ -94,6 +95,7 @@ int main(int argc, char *argv[])
         {"num",     required_argument, NULL, 'n'},
         {"keep",    required_argument, NULL, 'k'},
         {"port",    required_argument, NULL, 'p'},
+        {"listen",  required_argument, NULL, 'l'},
         {"addr",    no_argument,       NULL, 'a'},
         {"daemon",  no_argument,       NULL, 'd'},
         {0, 0, 0, 0},
@@ -105,11 +107,12 @@ int main(int argc, char *argv[])
     int log_num     = 0;
     int keep_time   = 0;
     int port        = 0;
+    char *listen_ip = NULL;
     bool log_addr   = 0;
     bool in_daemon  = 0;
 
     int c;
-    while ((c = getopt_long(argc, argv, "hb:t:s:n:k:p:ad", long_options, &option_index)) != -1) {
+    while ((c = getopt_long(argc, argv, "hb:t:s:n:k:p:l:ad", long_options, &option_index)) != -1) {
         switch (c) {
         case 'h':
             print_help();
@@ -133,6 +136,9 @@ int main(int argc, char *argv[])
         case 'p':
             port = atoi(optarg);
             break;
+        case 'l':
+            listen_ip = strdup(optarg);
+            break;
         case 'a':
             log_addr = true;
             break;
@@ -147,9 +153,9 @@ int main(int argc, char *argv[])
     }
 
     if (base_name == NULL)
-        error(1, errno, "-b --base base_name is required");
-    if (port == 0)
-        error(1, errno, "-p --port port is required");
+        error(1, 0, "-b --base base_name is required");
+    if (port <= 0 || port > UINT16_MAX)
+        error(1, 0, "-p --port port is required");
     if (shift_type == 0)
         shift_type = DLOG_SHIFT_BY_DAY;
 
@@ -158,7 +164,7 @@ int main(int argc, char *argv[])
             error(1, errno, "daemon fail");
     }
 
-    dlog_t *lp = dlog_init(base_name, shift_type | DLOG_USE_FORK, max_size, log_num, keep_time);
+    dlog_t *lp = dlog_init(base_name, shift_type, max_size, log_num, keep_time);
     if (lp == NULL)
         error(1, errno, "dlog_init fail");
 
@@ -170,6 +176,8 @@ int main(int argc, char *argv[])
     bzero(&server, sizeof(server));
     server.sin_family = AF_INET;
     server.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (listen_ip && inet_aton(listen_ip, &server.sin_addr) == 0)
+        error(1, 0, "invalid listen ip: %s", listen_ip);
     server.sin_port = htons((uint16_t)port);
 
     if (bind(sockfd, (struct sockaddr *)&server, sizeof(server)) < 0)
@@ -178,7 +186,6 @@ int main(int argc, char *argv[])
     running = 1;
 
     signal(SIGQUIT, sig_handle);
-    signal(SIGCHLD, SIG_IGN);
 
     while (running) {
         fd_set r_set;

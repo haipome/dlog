@@ -6,14 +6,13 @@ A high-performance C logging library with buffered I/O, log rotation, log levels
 
 - **Buffered writes** — logs are accumulated in a 64 KB in-memory buffer and flushed every 10 ms or when the buffer reaches 32 KB, drastically reducing I/O syscalls compared to line-by-line file writes
 - **Log rotation** — rotate log files by size, minute, hour, or day; old files are renamed with index suffixes automatically
-- **Log expiration** — automatically delete log files older than a configurable retention period
+- **Log expiration** — automatically delete log files older than a configurable retention period; the log directory is scanned, so files left over from a time the process was not running are removed too
 - **Nine log levels** — `FATAL`, `ERROR`, `WARN`, `INFO`, `NOTICE`, `DEBUG`, `TRACE`, `USER1`, `USER2`; levels can be toggled at runtime
 - **Remote UDP logging** — forward log messages to a remote `dlog_server` over UDP
-- **Thread-safe** — every log write is protected by a per-instance `pthread_mutex`
-- **Fork offload** — optionally fork a child process to perform file rotation and deletion, keeping the main process latency low
+- **Thread-safe** — logging, checking and flushing are protected by a per-instance `pthread_mutex`; several instances can be used from several threads
 - **Stack backtrace** — `dlog_backtrace()` captures and logs a full call stack using `backtrace_symbols`
 - **Fatal callback** — register a `dlog_on_fatal` callback to be invoked on every `log_fatal` call (e.g. to send an alert)
-- **Automatic cleanup** — registers an `atexit` handler that flushes and closes all open log instances on normal exit
+- **Automatic flush on exit** — registers an `atexit` handler that flushes all open log instances on normal exit
 - **Standalone log server** — `dlog_server` is a ready-to-use UDP daemon that receives and persists remote log messages
 
 ## Log Levels
@@ -44,11 +43,11 @@ Each macro prepends the source file, line number, and function name automaticall
 # Build the test binary and the log server
 make
 
-# Build only the test binary
-gcc -o dlog_test -g -Wall dlog.c test.c -D DEBUG -rdynamic
+# Build and run the self-checking test
+make test
 
-# Build only the log server
-gcc -o dlog_server dlog_server.c dlog.c -D DLOG_SERVER -g -Wall -O2
+# Use it in your own program: just add dlog.c and dlog.h
+gcc -o app main.c dlog.c -rdynamic -pthread
 ```
 
 ## Quick Start
@@ -109,15 +108,16 @@ dlog_t *dlog_init(const char *base_name, int flag, size_t max_size,
 
 | Flag | Description |
 |------|-------------|
-| `DLOG_USE_FORK` | Fork a child process for rotation and deletion |
 | `DLOG_NO_CACHE` | Write to disk immediately on every log call |
 | `DLOG_REMOTE_LOG` | Send logs to a remote UDP server (pass `struct sockaddr_in *` as `base_name`) |
 | `DLOG_NO_TIMESTAMP` | Omit the timestamp prefix from each line |
 
+`DLOG_USE_FORK` is deprecated: rotation and deletion are always done in the calling process, the flag is still accepted and ignored.
+
 ```c
 // Examples
 dlog_init("app", DLOG_SHIFT_BY_DAY, 0, 0, 30);
-dlog_init("app", DLOG_SHIFT_BY_SIZE | DLOG_USE_FORK, 500*1024*1024, 10, 0);
+dlog_init("app", DLOG_SHIFT_BY_SIZE, 500*1024*1024, 10, 0);
 dlog_init("app", DLOG_SHIFT_BY_HOUR | DLOG_NO_CACHE, 0, 24, 7);
 ```
 
@@ -143,7 +143,7 @@ void dlog_backtrace(dlog_t *log);
 ```c
 // Parse a comma/space-separated level string into a bitmask
 // Accepts: "fatal", "error", "warn", "info", "notice", "debug", "trace", "user1", "user2"
-int dlog_read_flag(char *str);
+int dlog_read_flag(const char *str);
 
 // Example
 default_dlog_flag = dlog_read_flag("fatal, error, warn, info");
@@ -159,8 +159,12 @@ void dlog_level_down(void);
 // Flush a single log to disk now
 void dlog_flush(dlog_t *log);
 
-// Flush all open logs to disk (safe to call from a signal handler)
+// Flush all open logs to disk
 void dlog_flush_all(void);
+
+// Flush all open logs from a signal handler: async-signal-safe functions
+// only, never blocks on a lock, no rotation
+void dlog_flush_all_signal(void);
 
 // Check whether a log needs flushing (call from main loop or timer)
 void dlog_check(dlog_t *log, struct timeval *tv);
@@ -179,24 +183,32 @@ int dlog_opened_num(void);
 
 ### Signal handling
 
-To prevent log loss on crashes, catch `SIGSEGV` with `SA_RESETHAND` and call `dlog_flush_all`:
+To prevent log loss on crashes, catch `SIGSEGV` with `SA_RESETHAND` and call `dlog_flush_all_signal`:
 
 ```c
 #include <signal.h>
 
 void sigsegv_handler(int signo)
 {
-    dlog_flush_all();
+    dlog_flush_all_signal();
 }
 
 struct sigaction sa = { .sa_handler = sigsegv_handler, .sa_flags = SA_RESETHAND };
 sigaction(SIGSEGV, &sa, NULL);
 ```
 
+`dlog_flush_all_signal` writes each buffer to the file used by the last flush and does nothing else. If the process keeps running after the handler, a line may be written twice.
+
+### Flush failures
+
+If a flush fails (disk full, permission, network error) the buffered lines are dropped so the caller never blocks, and `log->fail_count` is incremented.
+
 ### Fatal callback
 
 ```c
-// Called on every log_fatal invocation, e.g. to send an alert or notify a monitor
+// Called on every log_fatal invocation, e.g. to send an alert or notify a monitor.
+// It is called as dlog_on_fatal("%s", message); the arguments of log_fatal are
+// evaluated once, and a message longer than 4096 bytes is truncated.
 extern dlog_on_fatal_cb dlog_on_fatal;
 
 int my_alert(const char *fmt, ...)
@@ -212,10 +224,13 @@ dlog_on_fatal = my_alert;
 
 dlog supports forwarding log messages to a remote host over UDP.
 
+Every flush is sent as one datagram of at most 65507 bytes; a single line larger than that is truncated. UDP gives no delivery or ordering guarantee.
+
 ### Option 1 — IP:port string
 
 ```c
-// Pass "host:port" as base_name; dlog detects the colon and parses it
+// Pass "ip:port" as base_name: a name with a colon and without a slash is a remote
+// address (use "./a:b" for a file whose name has a colon)
 dlog_t *log = dlog_init("192.168.1.100:9000", DLOG_SHIFT_BY_DAY, 0, 0, 0);
 ```
 
@@ -249,6 +264,7 @@ Usage:
     -n --num  log_num        Max number of rotated files
     -k --keep keep_time      Retention period
     -p --port port           UDP port to listen on (required)
+    -l --listen ip           Local IP to listen on (default: all addresses)
     -a --addr                Prepend sender IP:port to each message
     -d --daemon              Run as a background daemon
 ```
@@ -257,6 +273,8 @@ Usage:
 # Listen on port 9000, rotate daily, keep 30 days
 ./dlog_server -b logs/remote -t day -p 9000 -k 30 -d
 ```
+
+`dlog_server` has no authentication: anyone who can reach the port can write to the log files. Run it on a trusted network only, and use `-l` to bind an internal address.
 
 ## Log File Naming
 
@@ -272,5 +290,4 @@ Log files are named `<base_name><suffix>` where the suffix encodes both the time
 ## Performance Notes
 
 - The 64 KB write buffer and 10 ms flush interval keep log overhead minimal for high-throughput services.
-- Use `DLOG_USE_FORK` to offload file rotation and deletion to a child process, eliminating blocking I/O in the main thread.
 - Avoid `DLOG_NO_CACHE` in latency-sensitive paths; use `dlog_check_all()` in your event loop instead.
