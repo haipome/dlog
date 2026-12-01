@@ -268,14 +268,6 @@ addr.sin_port = htons(9000);
 dlog_t *log = dlog_init((const char *)&addr, DLOG_REMOTE_LOG | DLOG_SHIFT_BY_DAY, 0, 0, 0);
 ```
 
-### Option 3 — Supply your own UDP socket
-
-```c
-int fd = socket(AF_INET, SOCK_DGRAM, 0);
-// configure fd ...
-dlog_set_sockfd(log, fd);
-```
-
 ### Running the log server
 
 ```
@@ -320,6 +312,7 @@ A line goes to the file of the time it was logged: when a new minute, hour or da
 - Expired files are found by scanning the log directory, so the first flush after upgrading removes every file of this log that is older than `keep_time`.
 - `dlog_on_fatal` is called as `dlog_on_fatal("%s", message)`.
 - A `base_name` is a remote address only if it has a colon and no slash.
+- `dlog_set_sockfd` is removed; dlog always creates its own UDP socket.
 
 ## Performance Notes
 

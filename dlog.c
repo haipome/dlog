@@ -348,10 +348,8 @@ static int flush_log(dlog_t *log, struct timeval *now)
         }
         n = sendto(log->sockfd, log->buf, log->write_len, 0, (struct sockaddr *)&log->addr, sizeof(log->addr));
         if (n < 0) {
-            if (errno == EBADF) {
+            if (errno == EBADF)
                 log->sockfd = -1;
-                log->external_sockfd = 0;
-            }
             ret_val = -1;
             goto end_label;
         }
@@ -442,9 +440,8 @@ static void dlog_atexit(void)
 
 static void *dlog_free(dlog_t *log)
 {
-    if (log->remote_log && log->external_sockfd == 0 && log->sockfd >= 0) {
+    if (log->sockfd >= 0)
         close(log->sockfd);
-    }
     pthread_mutex_destroy(&log->lock);
     free(log->base_name);
     free(log->name);
@@ -1015,23 +1012,6 @@ int dlog_opened_num(void)
         pthread_mutex_unlock(&list_lock);
 
     return n;
-}
-
-int dlog_set_sockfd(dlog_t *log, int fd)
-{
-    if (log->remote_log == 0)
-        return -1;
-    if (pthread_mutex_lock(&log->lock) != 0)
-        return -1;
-
-    if (log->sockfd >= 0 && log->external_sockfd == 0) {
-        close(log->sockfd);
-    }
-    log->sockfd = fd;
-    log->external_sockfd = 1;
-    pthread_mutex_unlock(&log->lock);
-
-    return 0;
 }
 
 void dlog_level_up(void)

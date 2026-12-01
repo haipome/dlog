@@ -54,7 +54,6 @@ typedef struct {
     size_t              fail_count;     /* count of flush fail, the log in buffer is dropped */
     int                 remote_log;
     int                 sockfd;
-    int                 external_sockfd;
     struct sockaddr_in  addr;
     pthread_mutex_t     lock;
     void                *next;
@@ -85,12 +84,6 @@ typedef struct {
  * fail return NULL.
  */
 dlog_t *dlog_init(const char *base_name, int flag, size_t max_size, int log_num, int keep_time);
-
-/* 
- * set udp socket file descriptor when use remote log.
- * this is optional, if you don't set, dlog will create one.
- */
-int dlog_set_sockfd(dlog_t *log, int fd);
 
 /* log a message */
 int dlog(dlog_t *log, const char *fmt, ...) __attribute__ ((format(printf, 2, 3)));
