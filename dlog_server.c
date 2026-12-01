@@ -1,6 +1,6 @@
 /*
  * Description: 
- *     History: damonyang@tencent.com, 2013/09/25, create
+ *     History: yang@haipo.me, 2013/09/25, create
  */
 
 # ifndef _GNU_SOURCE
@@ -46,7 +46,7 @@ void print_help(void)
     printf("\t-l --listen ip (default: all addresses)\n");
     printf("\t-a --addr\n");
     printf("\t-d --daemon\n\n");
-    printf("<damonyang@tencent.com>\n");
+    printf("<yang@haipo.me>\n");
 }
 
 volatile sig_atomic_t running;
