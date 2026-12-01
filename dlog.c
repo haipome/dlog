@@ -33,8 +33,8 @@
 
 # include "dlog.h"
 
-dlog_t   *default_dlog;
-int       default_dlog_flag = 0xff;
+dlog_t   *dlog_default;
+int       dlog_default_flag = 0xff;
 
 dlog_on_fatal_cb dlog_on_fatal;
 
@@ -471,9 +471,6 @@ dlog_t *dlog_init(const char *base_name, int flag, size_t max_size, int log_num,
     if (base_name == NULL)
         return NULL;
 
-    /* DLOG_USE_FORK is deprecated and ignored */
-    flag &= ~DLOG_USE_FORK;
-
     int no_cache = flag & DLOG_NO_CACHE;
     flag &= ~DLOG_NO_CACHE;
 
@@ -772,8 +769,8 @@ void dlog_fatal(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    if (default_dlog) {
-        dlogv(default_dlog, fmt, ap);
+    if (dlog_default) {
+        dlogv(dlog_default, fmt, ap);
     } else {
         dlog_vsyslog(fmt, ap);
     }
@@ -886,8 +883,8 @@ int dlog_fini(dlog_t *log)
     if (!found)
         return -1;
 
-    if (log == default_dlog)
-        default_dlog = NULL;
+    if (log == dlog_default)
+        dlog_default = NULL;
 
     struct timeval now;
     gettimeofday(&now, NULL);
@@ -990,8 +987,8 @@ void dlog_level_up(void)
     int i;
     for (i = 0; i <= 8; ++i) {
         int mask = 0x1 << i;
-        if ((default_dlog_flag & mask) == 0) {
-            default_dlog_flag |= mask;
+        if ((dlog_default_flag & mask) == 0) {
+            dlog_default_flag |= mask;
             break;
         }
     }
@@ -1002,8 +999,8 @@ void dlog_level_down(void)
     int i;
     for (i = 8; i >= 0; --i) {
         int mask = 0x1 << i;
-        if (default_dlog_flag & mask) {
-            default_dlog_flag &= ~mask;
+        if (dlog_default_flag & mask) {
+            dlog_default_flag &= ~mask;
             break;
         }
     }

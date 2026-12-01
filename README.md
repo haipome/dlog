@@ -65,8 +65,8 @@ int main(void)
     }
 
     // Set as the default log and enable desired levels
-    default_dlog = log;
-    default_dlog_flag = DLOG_FATAL | DLOG_ERROR | DLOG_WARN | DLOG_INFO;
+    dlog_default = log;
+    dlog_default_flag = DLOG_FATAL | DLOG_ERROR | DLOG_WARN | DLOG_INFO;
 
     log_info("server started");
     log_error("something went wrong: %s", strerror(errno));
@@ -112,8 +112,6 @@ dlog_t *dlog_init(const char *base_name, int flag, size_t max_size,
 | `DLOG_REMOTE_LOG` | Send logs to a remote UDP server (pass `struct sockaddr_in *` as `base_name`) |
 | `DLOG_NO_TIMESTAMP` | Omit the timestamp prefix from each line |
 
-`DLOG_USE_FORK` is deprecated: rotation and deletion are always done in the calling process, the flag is still accepted and ignored.
-
 ```c
 // Examples
 dlog_init("app", DLOG_SHIFT_BY_DAY, 0, 0, 30);
@@ -146,7 +144,7 @@ void dlog_backtrace(dlog_t *log);
 int dlog_read_flag(const char *str);
 
 // Example
-default_dlog_flag = dlog_read_flag("fatal, error, warn, info");
+dlog_default_flag = dlog_read_flag("fatal, error, warn, info");
 
 // Dynamically raise or lower the active log level by one step
 void dlog_level_up(void);

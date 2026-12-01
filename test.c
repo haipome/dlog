@@ -109,8 +109,8 @@ static void test_basic(void)
     dlog_t *lp = dlog_init("basic", DLOG_SHIFT_BY_DAY, 0, 0, 0);
     CHECK(lp != NULL);
     CHECK(dlog_opened_num() == 1);
-    default_dlog = lp;
-    default_dlog_flag = DLOG_FATAL | DLOG_ERROR | DLOG_INFO;
+    dlog_default = lp;
+    dlog_default_flag = DLOG_FATAL | DLOG_ERROR | DLOG_INFO;
 
     log_info("hello %d", 1);
     log_debug("not logged");
@@ -139,9 +139,9 @@ static void test_basic(void)
     CHECK(dlog_init("127.0.0.1:70000", DLOG_SHIFT_BY_SIZE, 0, 0, 0) == NULL);
     CHECK(dlog_fini(lp2) == 0);
 
-    /* fini reset default_dlog */
+    /* fini reset dlog_default */
     CHECK(dlog_fini(lp) == 0);
-    CHECK(default_dlog == NULL);
+    CHECK(dlog_default == NULL);
     CHECK(dlog_opened_num() == 0);
 }
 
@@ -181,7 +181,7 @@ static void test_big_line(void)
 static void test_shift_by_size(void)
 {
     printf("test_shift_by_size\n");
-    dlog_t *lp = dlog_init("size", DLOG_SHIFT_BY_SIZE | DLOG_NO_CACHE | DLOG_USE_FORK, 1000, 3, 0);
+    dlog_t *lp = dlog_init("size", DLOG_SHIFT_BY_SIZE | DLOG_NO_CACHE, 1000, 3, 0);
     CHECK(lp != NULL);
     int i;
     for (i = 0; i < 200; ++i)
@@ -355,8 +355,8 @@ static void test_fatal(void)
 {
     printf("test_fatal\n");
     dlog_t *lp = dlog_init("fatal", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
-    default_dlog = lp;
-    default_dlog_flag = DLOG_FATAL;
+    dlog_default = lp;
+    dlog_default_flag = DLOG_FATAL;
     dlog_on_fatal = on_fatal;
 
     int i = 0;

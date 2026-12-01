@@ -61,9 +61,6 @@ typedef struct {
 
 /* flags  */
 
-/* deprecated: shift and remove log files are always done in the calling process now, this flag is ignored. */
-# define DLOG_USE_FORK      0x10000
-
 /* use DLOG_NO_CACHE with flag, log will write to file immediately. */
 # define DLOG_NO_CACHE      0x20000
 
@@ -132,12 +129,12 @@ int dlog_server(dlog_t *log, char *buf, size_t size, struct sockaddr_in *addr);
 int dlog_opened_num(void);
 
 /*
- * default_dlog and default_dlog_flag is use for macros below.
- * default_dlog_flag is used in bits, you need initialize it like:
- *     default_dlog_flag = DLOG_FATAL | DLOG_ERROR | DLOG_INFO;
+ * dlog_default and dlog_default_flag is use for macros below.
+ * dlog_default_flag is used in bits, you need initialize it like:
+ *     dlog_default_flag = DLOG_FATAL | DLOG_ERROR | DLOG_INFO;
  */
-extern dlog_t   *default_dlog;
-extern int       default_dlog_flag;
+extern dlog_t   *dlog_default;
+extern int       dlog_default_flag;
 
 /*
  * if dlog_on_fatal is set, log_fatal call it as dlog_on_fatal("%s", message),
@@ -146,7 +143,7 @@ extern int       default_dlog_flag;
 typedef int (*dlog_on_fatal_cb)(const char *fmt, ...);
 extern dlog_on_fatal_cb dlog_on_fatal;
 
-/* used by log_fatal: log to default_dlog (or syslog) and call dlog_on_fatal */
+/* used by log_fatal: log to dlog_default (or syslog) and call dlog_on_fatal */
 void dlog_fatal(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
 
 /* read flag from string like: error, info, NOTICE  DEBUG */
@@ -168,8 +165,8 @@ enum {
 };
 
 # define loga(fmt, args...) do { \
-    if (default_dlog) { \
-        dlog(default_dlog, fmt, ##args); \
+    if (dlog_default) { \
+        dlog(dlog_default, fmt, ##args); \
     } else { \
         dlog_syslog(fmt, ##args); \
     } \
@@ -180,64 +177,64 @@ enum {
 } while (0)
 
 # define log_fatal(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_FATAL) { \
+    if (dlog_default_flag & DLOG_FATAL) { \
         dlog_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_error(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_ERROR) { \
+    if (dlog_default_flag & DLOG_ERROR) { \
         loga("[error]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_warn(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_WARN) { \
+    if (dlog_default_flag & DLOG_WARN) { \
         loga("[warn]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_info(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_INFO) { \
+    if (dlog_default_flag & DLOG_INFO) { \
         loga("[info]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_notice(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_NOTICE) { \
+    if (dlog_default_flag & DLOG_NOTICE) { \
         loga("[notice]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_debug(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_DEBUG) { \
+    if (dlog_default_flag & DLOG_DEBUG) { \
         loga("[debug]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_trace(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_TRACE) { \
+    if (dlog_default_flag & DLOG_TRACE) { \
         loga("[trace]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_user1(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_USER1) { \
+    if (dlog_default_flag & DLOG_USER1) { \
         loga("[user1]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_user2(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_USER2) { \
+    if (dlog_default_flag & DLOG_USER2) { \
         loga("[user2]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_exception(fmt, args...) do { \
-    if (default_dlog_flag & DLOG_FATAL) { \
+    if (dlog_default_flag & DLOG_FATAL) { \
         loga("[fatal]%s:%i(%s): " fmt , __FILE__, __LINE__, __func__, ##args); \
-        if (default_dlog) { \
-            dlog_backtrace(default_dlog); \
+        if (dlog_default) { \
+            dlog_backtrace(dlog_default); \
         } \
     } \
 } while (0)
