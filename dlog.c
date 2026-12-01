@@ -76,6 +76,13 @@ static void list_init(void)
 {
     lock_init(&list_lock);
     atexit(dlog_atexit);
+
+    /*
+     * backtrace is in libgcc, which is loaded (with malloc) when first used.
+     * load it now, so dlog_backtrace_signal is safe in a signal handler.
+     */
+    void *stack[1];
+    backtrace(stack, 1);
 }
 
 /* time part of log file name: YYYYMMDD[HH[MM]], return its length */
@@ -831,6 +838,26 @@ void dlog_backtrace(dlog_t *log)
     }
     dlog(log, "%s", "===========backtrace=end===========");
     free(symbols);
+}
+
+void dlog_backtrace_signal(dlog_t *log)
+{
+    static const char head[] = "==========crash backtrace==========\n";
+    void *stack[64];
+    int size = backtrace(stack, 64);
+
+    int fd = -1;
+    if (log && !log->remote_log)
+        fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT, 0664);
+    if (fd < 0) {
+        write_in_full(STDERR_FILENO, head, sizeof(head) - 1);
+        backtrace_symbols_fd(stack, size, STDERR_FILENO);
+        return;
+    }
+
+    write_in_full(fd, head, sizeof(head) - 1);
+    backtrace_symbols_fd(stack, size, fd);
+    close(fd);
 }
 
 # ifdef DLOG_SERVER

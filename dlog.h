@@ -20,6 +20,7 @@
  *
  * 1. catch the SIGSEGV signal with flag SA_RESETHAND, and call dlog_flush_all_signal
  *    in the signal process function to make sure log buffer are write into file.
+ *    then call dlog_backtrace_signal to log where the process crashed.
  *
  * 2. call dlog_check_all in the main loop or in timer, to help write log to file
  *    as soon as possible.
@@ -103,6 +104,13 @@ void dlog_syslog(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
 
 /* log stack backtrace */
 void dlog_backtrace(dlog_t *log);
+
+/*
+ * write stack backtrace to the log file in a signal handler like SIGSEGV, call
+ * it after dlog_flush_all_signal. it only use async-signal-safe functions, the
+ * lines have no timestamp. if log is NULL or a remote log, write to stderr.
+ */
+void dlog_backtrace_signal(dlog_t *log);
 
 /* check log, help write log to file as soon as possible */
 void dlog_check(dlog_t *log, struct timeval *tv);

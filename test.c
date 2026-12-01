@@ -14,6 +14,8 @@
 # include <signal.h>
 # include <pthread.h>
 # include <sys/stat.h>
+# include <sys/wait.h>
+# include <sys/resource.h>
 # include <sys/socket.h>
 # include <arpa/inet.h>
 
@@ -429,6 +431,58 @@ static void test_signal_flush(void)
     dlog_fini(lp);
 }
 
+static void on_crash(int signo)
+{
+    (void)signo;
+    dlog_flush_all_signal();
+    dlog_backtrace_signal(dlog_default);
+}
+
+__attribute__ ((noinline)) void crash_here(volatile int *p)
+{
+    *p = 1;
+}
+
+static void test_crash(void)
+{
+    printf("test_crash\n");
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0)
+        error(1, errno, "fork fail");
+    if (pid == 0) {
+        struct rlimit no_core = { 0, 0 };
+        setrlimit(RLIMIT_CORE, &no_core);
+        dlog_default = dlog_init("crash", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
+        dlog_default_flag = DLOG_INFO;
+        log_info("before crash");
+        dlog_default->last_write.tv_sec += 3600;
+
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_crash;
+        sa.sa_flags = SA_RESETHAND;
+        sigaction(SIGSEGV, &sa, NULL);
+        crash_here(NULL);
+        _exit(0);
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+
+    char *data = read_file("crash.log", NULL);
+    CHECK(data != NULL);
+    if (data) {
+        char *line = strstr(data, "): before crash\n");
+        char *head = strstr(data, "==========crash backtrace==========\n");
+        CHECK(line && head && line < head);
+        CHECK(head && strstr(head, "crash_here"));
+        CHECK(head && strstr(head, "main"));
+        free(data);
+    }
+}
+
 static void test_remote(void)
 {
     printf("test_remote\n");
@@ -491,6 +545,7 @@ int main(void)
     test_multi_thread();
     test_fatal();
     test_signal_flush();
+    test_crash();
     test_remote();
 
     if (check_fail) {

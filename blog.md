@@ -217,6 +217,18 @@ sigaction(SIGSEGV, &sa, NULL);
 
 信号处理函数里能安全调用的函数很少，`localtime`、`snprintf`、`malloc` 都不在其中，而且崩溃可能正好发生在某个线程持有日志锁的时候。所以 `dlog_flush_all_signal` 只做 `open`、`write`、`close` 三件事，把缓冲区写到当前的日志文件里，不做轮转，拿不到锁的时候也不等待。普通的 `dlog_flush_all` 会加锁，用在正常的流程里。
 
+刷盘只能保住崩溃之前的日志，看不出程序崩溃在哪个函数里，所以还有一个 `dlog_backtrace_signal`，在信号处理函数里接着刷盘调用，把崩溃时的调用栈写进日志文件：
+
+```c
+void crash_handler(int signo)
+{
+    dlog_flush_all_signal();                // 先保住已有的日志
+    dlog_backtrace_signal(dlog_default);    // 再写调用栈
+}
+```
+
+前面的 `dlog_backtrace` 不能用在这里，因为它调用的 `backtrace_symbols` 会 `malloc`，而堆被写坏正是崩溃最常见的原因之一。`dlog_backtrace_signal` 用的是 `backtrace_symbols_fd`，它不分配内存，直接把符号写到文件描述符里。两个调用的顺序不能反过来：栈本身被写坏的时候取调用栈可能再崩溃一次，进程会直接退出，先刷盘才能保证已有的日志不丢。
+
 ## 使用起来是什么感觉
 
 ```c

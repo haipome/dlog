@@ -10,7 +10,7 @@ A high-performance C logging library with buffered I/O, log rotation, log levels
 - **Nine log levels** — `FATAL`, `ERROR`, `WARN`, `INFO`, `NOTICE`, `DEBUG`, `TRACE`, `USER1`, `USER2`; levels can be toggled at runtime
 - **Remote UDP logging** — forward log messages to a remote `dlog_server` over UDP
 - **Thread-safe** — logging, checking and flushing are protected by a per-instance `pthread_mutex`; several instances can be used from several threads
-- **Stack backtrace** — `dlog_backtrace()` captures and logs a full call stack using `backtrace_symbols`
+- **Stack backtrace** — `dlog_backtrace()` captures and logs a full call stack using `backtrace_symbols`; `dlog_backtrace_signal()` writes the stack of a crash from a signal handler
 - **Fatal callback** — register a `dlog_on_fatal` callback to be invoked on every `log_fatal` call (e.g. to send an alert)
 - **Automatic flush on exit** — registers an `atexit` handler that flushes all open log instances on normal exit
 - **Standalone log server** — `dlog_server` is a ready-to-use UDP daemon that receives and persists remote log messages
@@ -136,6 +136,9 @@ void dlog_syslog(const char *fmt, ...);
 
 // Log a stack backtrace
 void dlog_backtrace(dlog_t *log);
+
+// Write a stack backtrace to the log file from a signal handler
+void dlog_backtrace_signal(dlog_t *log);
 ```
 
 ### Level flags
@@ -185,19 +188,37 @@ int dlog_opened_num(void);
 
 ### Signal handling
 
-To prevent log loss on crashes, catch `SIGSEGV` with `SA_RESETHAND` and call `dlog_flush_all_signal`:
+To prevent log loss on crashes and to log where the process crashed, catch the crash signals with `SA_RESETHAND`, call `dlog_flush_all_signal` and then `dlog_backtrace_signal`:
 
 ```c
 #include <signal.h>
 
-void sigsegv_handler(int signo)
+void crash_handler(int signo)
 {
-    dlog_flush_all_signal();
+    dlog_flush_all_signal();                // keep the buffered lines first
+    dlog_backtrace_signal(dlog_default);    // then write the stack
 }
 
-struct sigaction sa = { .sa_handler = sigsegv_handler, .sa_flags = SA_RESETHAND };
+struct sigaction sa = { .sa_handler = crash_handler, .sa_flags = SA_RESETHAND };
 sigaction(SIGSEGV, &sa, NULL);
+sigaction(SIGBUS,  &sa, NULL);
+sigaction(SIGFPE,  &sa, NULL);
+sigaction(SIGILL,  &sa, NULL);
+sigaction(SIGABRT, &sa, NULL);
 ```
+
+The backtrace is appended to the log file without timestamps:
+
+```
+==========crash backtrace==========
+./app(dlog_backtrace_signal+0x2f)[0x55d0c1a2b3ef]
+./app(crash_handler+0x1a)[0x55d0c1a2a1ba]
+/lib/x86_64-linux-gnu/libc.so.6(+0x42520)[0x7f3a1c842520]
+./app(parse_request+0x8c)[0x55d0c1a2a48c]
+./app(main+0x6b)[0x55d0c1a2a5eb]
+```
+
+The first lines are the handler itself; the crash is in the frame after the libc signal frame. Build with `-rdynamic` to get function names; `static` functions only show an address, resolve it with `addr2line -e app <address>`. A stack overflow needs an alternate signal stack (`sigaltstack`) for the handler to run at all.
 
 `dlog_flush_all_signal` writes each buffer to its log file and does nothing else. If the process keeps running after the handler, a line may be written twice.
 
