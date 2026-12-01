@@ -31,6 +31,8 @@ A high-performance C logging library with buffered I/O, log rotation, log levels
 | `log_user2` | `DLOG_USER2` | User-defined level 2 |
 | `log_exception` | `DLOG_FATAL` | Fatal + automatic stack backtrace |
 
+The macros write to the instance `dlog_default` points to, filtered by the bitmask `dlog_default_flag`. While `dlog_default` is `NULL` they write to syslog instead.
+
 Each macro prepends the source file, line number, and function name automatically:
 
 ```
@@ -92,8 +94,8 @@ dlog_t *dlog_init(const char *base_name, int flag, size_t max_size,
 | `base_name` | Path prefix for log files, e.g. `"logs/app"` |
 | `flag` | Shift type combined with optional flags (see below) |
 | `max_size` | Maximum file size in bytes before rotation (0 = unlimited) |
-| `log_num` | Maximum number of rotated files to keep (0 = unlimited) |
-| `keep_time` | Number of time units (days/hours/minutes) to retain old files |
+| `log_num` | Maximum number of size-rotated files to keep (0 = unlimited) |
+| `keep_time` | Number of time units (days/hours/minutes) to retain old files (0 = keep forever; ignored by `DLOG_SHIFT_BY_SIZE`) |
 
 **Shift types** (mutually exclusive, required):
 
@@ -168,6 +170,8 @@ void dlog_flush_all_signal(void);
 void dlog_check(dlog_t *log, struct timeval *tv);
 void dlog_check_all(void);
 ```
+
+dlog has no background thread: a buffer is only checked when the next line is logged. If the program goes idle after a burst of logs, the last lines stay in the buffer, so call `dlog_check_all()` from your event loop or a timer. A program without a loop can call it from a thread of its own every few milliseconds; all of these functions take the instance lock.
 
 ### Cleanup
 
@@ -284,6 +288,15 @@ Log files are named `<base_name><suffix>` where the suffix encodes both the time
 | By day | `app.20240115.log`, `app.20240114.log.1` |
 | By hour | `app.2024011512.log` |
 | By minute | `app.202401151234.log` |
+
+## Upgrading from Older Versions
+
+- `default_dlog` and `default_dlog_flag` are renamed to `dlog_default` and `dlog_default_flag`.
+- `DLOG_USE_FORK` is removed; rotation and deletion are done in the calling thread.
+- In signal handlers call `dlog_flush_all_signal()` instead of `dlog_flush_all()`.
+- Expired files are found by scanning the log directory, so the first flush after upgrading removes every file of this log that is older than `keep_time`.
+- `dlog_on_fatal` is called as `dlog_on_fatal("%s", message)`.
+- A `base_name` is a remote address only if it has a colon and no slash.
 
 ## Performance Notes
 
