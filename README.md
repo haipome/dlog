@@ -199,7 +199,7 @@ struct sigaction sa = { .sa_handler = sigsegv_handler, .sa_flags = SA_RESETHAND 
 sigaction(SIGSEGV, &sa, NULL);
 ```
 
-`dlog_flush_all_signal` writes each buffer to the file used by the last flush and does nothing else. If the process keeps running after the handler, a line may be written twice.
+`dlog_flush_all_signal` writes each buffer to its log file and does nothing else. If the process keeps running after the handler, a line may be written twice.
 
 ### Flush failures
 
@@ -289,6 +289,8 @@ Log files are named `<base_name><suffix>` where the suffix encodes both the time
 | By hour | `app.2024011512.log` |
 | By minute | `app.202401151234.log` |
 
+A line goes to the file of the time it was logged: when a new minute, hour or day starts, the lines still in the buffer are flushed to the old file first.
+
 ## Upgrading from Older Versions
 
 - `default_dlog` and `default_dlog_flag` are renamed to `dlog_default` and `dlog_default_flag`.
@@ -302,3 +304,7 @@ Log files are named `<base_name><suffix>` where the suffix encodes both the time
 
 - The 64 KB write buffer and 10 ms flush interval keep log overhead minimal for high-throughput services.
 - Avoid `DLOG_NO_CACHE` in latency-sensitive paths; use `dlog_check_all()` in your event loop instead.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

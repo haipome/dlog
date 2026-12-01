@@ -106,26 +106,24 @@ static size_t log_stamp(char *str, size_t size, int type, time_t time)
     return n;
 }
 
-static void log_suffix(char *str, size_t size, int type, time_t time, int index)
+static void log_suffix(char *str, size_t size, int type, time_t time)
 {
     size_t n = 0;
     if (type != DLOG_SHIFT_BY_SIZE) {
         str[0] = '.';
         n = 1 + log_stamp(str + 1, size - 1, type, time);
     }
-
-    if (index) {
-        snprintf(str + n, size - n, ".log.%d", index);
-    } else {
-        snprintf(str + n, size - n, ".log");
-    }
+    snprintf(str + n, size - n, ".log");
 }
 
-static void log_path(dlog_t *log, char *path, size_t size, time_t time, int index)
+/* path of the shifted log file: name, name.1, name.2 ... */
+static void shift_path(dlog_t *log, char *path, size_t size, int index)
 {
-    char suffix[SUFFIX_MAX_LEN];
-    log_suffix(suffix, sizeof(suffix), log->shift_type, time, index);
-    snprintf(path, size, "%s%s", log->base_name, suffix);
+    if (index) {
+        snprintf(path, size, "%s.%d", log->name, index);
+    } else {
+        snprintf(path, size, "%s", log->name);
+    }
 }
 
 static inline uint64_t timeval_diff(struct timeval *old, struct timeval *new)
@@ -230,12 +228,13 @@ static void unlink_expire(dlog_t *log, struct timeval *now)
 static char *get_log_name(dlog_t *log, struct timeval *now)
 {
     char suffix[SUFFIX_MAX_LEN];
-    log_suffix(suffix, sizeof(suffix), log->shift_type, now->tv_sec, 0);
+    log_suffix(suffix, sizeof(suffix), log->shift_type, now->tv_sec);
     sprintf(log->name, "%s%s", log->base_name, suffix);
+    log->name_time = now->tv_sec;
     return log->name;
 }
 
-static int inner_shift_log(dlog_t *log, struct timeval *now)
+static int inner_shift_log(dlog_t *log)
 {
     if (log->log_num == 1) {
         unlink(log->name);
@@ -249,7 +248,7 @@ static int inner_shift_log(dlog_t *log, struct timeval *now)
 
     if (log->log_num == 0) {
         for (i = 0; ; ++i) {
-            log_path(log, path, sizeof(path), now->tv_sec, i);
+            shift_path(log, path, sizeof(path), i);
             if (access(path, F_OK) == 0) {
                 ++num;
             } else {
@@ -261,9 +260,9 @@ static int inner_shift_log(dlog_t *log, struct timeval *now)
     }
 
     for (i = num - 1; i >= 0; --i) {
-        log_path(log, path, sizeof(path), now->tv_sec, i);
+        shift_path(log, path, sizeof(path), i);
         if (access(path, F_OK) == 0) {
-            log_path(log, new_path, sizeof(new_path), now->tv_sec, i + 1);
+            shift_path(log, new_path, sizeof(new_path), i + 1);
             rename(path, new_path);
         }
     }
@@ -271,7 +270,7 @@ static int inner_shift_log(dlog_t *log, struct timeval *now)
     return 0;
 }
 
-static int shift_log(dlog_t *log, struct timeval *now)
+static int shift_log(dlog_t *log)
 {
     if (log->max_size == 0)
         return 0;
@@ -286,7 +285,7 @@ static int shift_log(dlog_t *log, struct timeval *now)
     }
 
     if (fs.st_size > 0 && (uint64_t)fs.st_size >= log->max_size)
-        inner_shift_log(log, now);
+        inner_shift_log(log);
 
     return 0;
 }
@@ -350,8 +349,8 @@ static int flush_log(dlog_t *log, struct timeval *now)
             goto end_label;
         }
     } else {
-        get_log_name(log, now);
-        shift_log(log, now);
+        /* log->name is the file of the lines in buffer, see set_log_name */
+        shift_log(log);
         unlink_expire(log, now);
 
         int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT, 0664);
@@ -377,8 +376,32 @@ end_label:
 }
 
 /*
+ * make log->name the file of time now, it is checked once per second. when
+ * the name changes (a new min/hour/day), lines in buffer are flushed to the
+ * old file first, so every line is in the file of the time it was logged.
+ * caller must hold log->lock.
+ */
+static void set_log_name(dlog_t *log, struct timeval *now)
+{
+    if (now->tv_sec == log->name_time)
+        return;
+    log->name_time = now->tv_sec;
+    if (log->shift_type == DLOG_SHIFT_BY_SIZE)
+        return;
+
+    char suffix[SUFFIX_MAX_LEN];
+    log_suffix(suffix, sizeof(suffix), log->shift_type, now->tv_sec);
+    char *old_suffix = log->name + strlen(log->base_name);
+    if (strcmp(old_suffix, suffix) == 0)
+        return;
+
+    flush_log(log, now);
+    strcpy(old_suffix, suffix);
+}
+
+/*
  * write the buffer out with async-signal-safe functions only: no shift, no
- * expire, no time function, and use the file name of the last flush. the log
+ * expire, no time function. the log
  * object is not modified, so it can be used when log->lock is not held.
  */
 static void flush_raw(dlog_t *log)
@@ -640,8 +663,8 @@ static ssize_t format_line(dlog_t *log, char *buf, size_t size, const char *fmt,
 /* write a line which is larger than the buffer to log file directly */
 static int write_big_line(dlog_t *log, struct timeval *now, const char *fmt, va_list ap)
 {
-    get_log_name(log, now);
-    shift_log(log, now);
+    (void)now;
+    shift_log(log);
 
     FILE *fp = fopen(log->name, "a");
     if (fp == NULL) {
@@ -665,6 +688,8 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
     gettimeofday(&now, NULL);
     if (!log->no_timestamp)
         update_time_str(log, &now);
+    if (!log->remote_log)
+        set_log_name(log, &now);
 
     if (log->write_len >= log->buf_len)
         flush_log(log, &now);
@@ -814,8 +839,8 @@ static int inner_dlog_server(dlog_t *log, char *buf, size_t size, struct sockadd
     struct timeval now;
     gettimeofday(&now, NULL);
 
-    get_log_name(log, &now);
-    shift_log(log, &now);
+    set_log_name(log, &now);
+    shift_log(log);
     unlink_expire(log, &now);
 
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT, 0664);

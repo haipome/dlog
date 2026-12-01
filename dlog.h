@@ -34,7 +34,8 @@ enum {
 
 typedef struct {
     char                *base_name;
-    char                *name;
+    char                *name;          /* log file of the lines in buffer */
+    time_t              name_time;
     struct timeval      last_write;
     char                *buf;
     size_t              buf_len;
@@ -92,13 +93,13 @@ int dlog_set_sockfd(dlog_t *log, int fd);
 
 /* log a message */
 int dlog(dlog_t *log, const char *fmt, ...) __attribute__ ((format(printf, 2, 3)));
-int dlogv(dlog_t *log, const char *fmt, va_list ap);
+int dlogv(dlog_t *log, const char *fmt, va_list ap) __attribute__ ((format(printf, 2, 0)));
 
 /* log to stderr */
-void dlog_stderr(const char *fmt, ...);
+void dlog_stderr(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
 
 /* log to syslog */
-void dlog_syslog(const char *fmt, ...);
+void dlog_syslog(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
 
 /* log stack backtrace */
 void dlog_backtrace(dlog_t *log);

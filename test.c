@@ -251,6 +251,34 @@ static void test_expire(void)
     dlog_fini(lp);
 }
 
+static void test_time_boundary(void)
+{
+    printf("test_time_boundary\n");
+    dlog_t *lp = dlog_init("edge", DLOG_SHIFT_BY_MIN, 0, 0, 0);
+    char now_name[256], old_name[256];
+    strcpy(now_name, lp->name);
+    min_name(old_name, sizeof(old_name), "edge", time(NULL) - 60, "");
+
+    /* a line was logged in the last minute and is still in buffer */
+    dlog(lp, "old line");
+    lp->last_write.tv_sec += 3600;
+    strcpy(lp->name, old_name);
+    lp->name_time = 0;
+
+    dlog(lp, "new line");
+    time_t end = time(NULL);
+    min_name(now_name, sizeof(now_name), "edge", end, "");
+    CHECK(strcmp(lp->name, now_name) == 0);
+    dlog_fini(lp);
+
+    char *data = read_file(old_name, NULL);
+    CHECK(data && count_lines(data, "] old line\n") == 1 && count_lines(data, "new line") == 0);
+    free(data);
+    data = read_file(now_name, NULL);
+    CHECK(data && count_lines(data, "] new line\n") == 1 && count_lines(data, "old line") == 0);
+    free(data);
+}
+
 # define THREAD_NUM  4
 # define THREAD_LINE 20000
 
@@ -459,6 +487,7 @@ int main(void)
     test_big_line();
     test_shift_by_size();
     test_expire();
+    test_time_boundary();
     test_multi_thread();
     test_fatal();
     test_signal_flush();
