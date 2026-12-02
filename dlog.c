@@ -423,7 +423,8 @@ static int flush_log(dlog_t *log, struct timeval *now)
             goto end_label;
         }
         n = write_in_full(fd, log->buf, log->write_len);
-        close(fd);
+        if (close(fd) < 0)
+            n = -1;
         if (n < 0) {
             ret_val = -1;
             goto end_label;
@@ -715,10 +716,16 @@ static void update_time_str(dlog_t *log, struct timeval *tv)
  * format a log line (without the ending '\n') to buf, return the length of
  * the line like snprintf: the line is complete only if return value < size.
  */
-static ssize_t format_line(dlog_t *log, char *buf, size_t size, const char *fmt, va_list ap)
+static ssize_t format_line(dlog_t *log, char *buf, size_t size, int err, const char *fmt, va_list ap)
 {
     size_t n = 0;
     int ret;
+
+    /*
+     * err is the errno of the caller of dlog. %m in fmt prints errno, which
+     * may have been changed by a flush or a shift before this.
+     */
+    errno = err;
 
     if (!log->no_timestamp) {
         ret = snprintf(buf, size, "[%s] ", log->time_str);
@@ -746,28 +753,30 @@ static ssize_t format_line(dlog_t *log, char *buf, size_t size, const char *fmt,
  * the length of the line returned by format_line. the whole line is written
  * by one write, so it is not mixed with lines of other processes.
  */
-static int write_big_line(dlog_t *log, struct timeval *now, size_t len, const char *fmt, va_list ap)
+static int write_big_line(dlog_t *log, struct timeval *now, size_t len, int err, const char *fmt, va_list ap)
 {
-    shift_log(log);
-    unlink_expire(log, now);
-
+    /* get the line ready first: if this fails, the log files are not touched */
     char *line = malloc(len + 1);
     if (line == NULL) {
         log->fail_count += 1;
         return -2;
     }
-    if (format_line(log, line, len + 1, fmt, ap) != (ssize_t)len) {
+    if (format_line(log, line, len + 1, err, fmt, ap) != (ssize_t)len) {
         free(line);
         log->fail_count += 1;
         return -2;
     }
     line[len] = '\n';
 
+    shift_log(log);
+    unlink_expire(log, now);
+
     ssize_t n = -1;
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT, 0664);
     if (fd >= 0) {
         n = write_in_full(fd, line, len + 1);
-        close(fd);
+        if (close(fd) < 0)
+            n = -1;
     }
     free(line);
     if (n < 0) {
@@ -779,7 +788,7 @@ static int write_big_line(dlog_t *log, struct timeval *now, size_t len, const ch
 }
 
 /* caller must hold log->lock */
-static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
+static int inner_dlog(dlog_t *log, int err, const char *fmt, va_list ap)
 {
     struct timeval now;
     gettimeofday(&now, NULL);
@@ -792,7 +801,7 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
         flush_log(log, &now);
 
     size_t cache_len = log->buf_len - log->write_len;
-    ssize_t n = format_line(log, log->buf + log->write_len, cache_len, fmt, ap);
+    ssize_t n = format_line(log, log->buf + log->write_len, cache_len, err, fmt, ap);
     if (n < 0)
         return -1;
 
@@ -800,7 +809,7 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
         /* not enough space left, flush and try again with the whole buffer */
         flush_log(log, &now);
         cache_len = log->buf_len;
-        n = format_line(log, log->buf, cache_len, fmt, ap);
+        n = format_line(log, log->buf, cache_len, err, fmt, ap);
         if (n < 0)
             return -1;
     }
@@ -808,7 +817,7 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
     if ((size_t)n >= cache_len) {
         /* the line is larger than the whole buffer */
         if (!log->remote_log)
-            return write_big_line(log, &now, n, fmt, ap);
+            return write_big_line(log, &now, n, err, fmt, ap);
 
         /* a udp datagram can't be larger, the line is truncated */
         log->buf[log->buf_len - 1] = '\n';
@@ -833,10 +842,15 @@ int dlogv(dlog_t *log, const char *fmt, va_list ap)
 {
     if (!log || !fmt)
         return -1;
-    if (pthread_mutex_lock(&log->lock) != 0)
-        return -1;
-    int ret = inner_dlog(log, fmt, ap);
-    pthread_mutex_unlock(&log->lock);
+
+    /* errno of the caller is used by %m, and is not changed by dlog */
+    int err = errno;
+    int ret = -1;
+    if (pthread_mutex_lock(&log->lock) == 0) {
+        ret = inner_dlog(log, err, fmt, ap);
+        pthread_mutex_unlock(&log->lock);
+    }
+    errno = err;
 
     return ret;
 }
@@ -1107,26 +1121,42 @@ int dlog_opened_num(void)
     return n;
 }
 
+/*
+ * compare and swap: if several threads change the level at the same time,
+ * every call still changes one level.
+ */
 void dlog_level_up(void)
 {
-    int i;
-    for (i = 0; i <= 8; ++i) {
-        int mask = 0x1 << i;
-        if (!dlog_flag_on(mask)) {
-            __atomic_fetch_or(&dlog_default_flag, mask, __ATOMIC_RELAXED);
-            break;
+    int flag = __atomic_load_n(&dlog_default_flag, __ATOMIC_RELAXED);
+    while (1) {
+        int i;
+        for (i = 0; i <= 8; ++i) {
+            if ((flag & (0x1 << i)) == 0)
+                break;
+        }
+        if (i > 8)
+            return;
+        if (__atomic_compare_exchange_n(&dlog_default_flag, &flag, flag | (0x1 << i),
+                    false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            return;
         }
     }
 }
 
 void dlog_level_down(void)
 {
-    int i;
-    for (i = 8; i >= 0; --i) {
-        int mask = 0x1 << i;
-        if (dlog_flag_on(mask)) {
-            __atomic_fetch_and(&dlog_default_flag, ~mask, __ATOMIC_RELAXED);
-            break;
+    int flag = __atomic_load_n(&dlog_default_flag, __ATOMIC_RELAXED);
+    while (1) {
+        int i;
+        for (i = 8; i >= 0; --i) {
+            if (flag & (0x1 << i))
+                break;
+        }
+        if (i < 0)
+            return;
+        if (__atomic_compare_exchange_n(&dlog_default_flag, &flag, flag & ~(0x1 << i),
+                    false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            return;
         }
     }
 }

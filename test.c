@@ -406,6 +406,61 @@ static void test_fail_count(void)
     free(data);
 }
 
+/* %m prints the errno of the caller, even if dlog flushes or shifts before format */
+static void test_errno(void)
+{
+    printf("test_errno\n");
+    size_t len = 80 * 1024;
+    char *msg = malloc(len + 1);
+    memset(msg, 'x', len);
+    msg[len] = 0;
+
+    /* the file is full: the next flush shifts it, which changes errno */
+    FILE *fp = fopen("errno.log", "w");
+    fprintf(fp, "%01000d\n", 0);
+    fclose(fp);
+    dlog_t *lp = dlog_init("errno", DLOG_SHIFT_BY_SIZE, 1000, 0, 0);
+
+    /* a big line when there is a line in buffer: flush, shift, then format again */
+    dlog(lp, "in buffer");
+    lp->last_write.tv_sec += 3600;
+    errno = EACCES;
+    CHECK(dlog(lp, "big %m %s", msg) == 0);
+    CHECK(errno == EACCES);
+
+    /* a line which doesn't fit in the space left: flush, then format again */
+    msg[40 * 1024] = 0;
+    dlog(lp, "%s", msg);
+    lp->last_write.tv_sec += 3600;
+    fp = fopen("errno.log", "a");
+    fprintf(fp, "%01000d\n", 0);
+    fclose(fp);
+    errno = EACCES;
+    CHECK(dlog(lp, "medium %m %s", msg) == 0);
+    CHECK(errno == EACCES);
+    CHECK(lp->fail_count == 0);
+    dlog_fini(lp);
+
+    int found = 0;
+    int i;
+    for (i = 0; i < 8; ++i) {
+        char name[64];
+        if (i)
+            snprintf(name, sizeof(name), "errno.log.%d", i);
+        else
+            snprintf(name, sizeof(name), "errno.log");
+        char *data = read_file(name, NULL);
+        if (data == NULL)
+            break;
+        found += count_lines(data, "] big Permission denied xxx");
+        found += count_lines(data, "] medium Permission denied xxx");
+        CHECK(strstr(data, "No such file") == NULL);
+        free(data);
+    }
+    CHECK(found == 2);
+    free(msg);
+}
+
 # define BIG_PROCESS 4
 # define BIG_LINE    40
 # define BIG_LEN     (80 * 1024)
@@ -584,6 +639,16 @@ static void test_multi_thread(void)
     check_mt_file("mt/size.log", "size");
 }
 
+static pthread_barrier_t level_barrier;
+
+static void *level_up_once(void *arg)
+{
+    (void)arg;
+    pthread_barrier_wait(&level_barrier);
+    dlog_level_up();
+    return NULL;
+}
+
 static void *level_changer(void *arg)
 {
     (void)arg;
@@ -605,6 +670,23 @@ static void test_level(void)
     dlog_level_down();
     dlog_level_down();
     CHECK(dlog_default_flag == DLOG_FATAL);
+
+    /* several threads change the level at the same time: every call counts */
+    int round, bad = 0;
+    for (round = 0; round < 2000; ++round) {
+        dlog_default_flag = DLOG_FATAL;
+        pthread_t up[4];
+        int t;
+        pthread_barrier_init(&level_barrier, NULL, 4);
+        for (t = 0; t < 4; ++t)
+            pthread_create(&up[t], NULL, level_up_once, NULL);
+        for (t = 0; t < 4; ++t)
+            pthread_join(up[t], NULL);
+        pthread_barrier_destroy(&level_barrier);
+        if (dlog_default_flag != (DLOG_FATAL | DLOG_ERROR | DLOG_WARN | DLOG_INFO | DLOG_NOTICE))
+            bad += 1;
+    }
+    CHECK(bad == 0);
 
     dlog_t *lp = dlog_init("level", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
     dlog_default = lp;
@@ -819,6 +901,7 @@ int main(void)
     test_expire_dst();
     test_same_path();
     test_fail_count();
+    test_errno();
     test_big_line_multi_process();
     test_time_boundary();
     test_multi_thread();

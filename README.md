@@ -124,7 +124,8 @@ dlog_init("app", DLOG_SHIFT_BY_HOUR | DLOG_NO_CACHE, 0, 24, 7);
 ### Logging
 
 ```c
-// Write a formatted message (thread-safe)
+// Write a formatted message (thread-safe). errno is not changed, and %m
+// prints the errno of the caller
 int dlog(dlog_t *log, const char *fmt, ...);
 int dlogv(dlog_t *log, const char *fmt, va_list ap);
 
@@ -232,7 +233,7 @@ If a flush fails (disk full, permission, network error) the buffered lines are d
 
 ### Several writers of one file
 
-Several log instances, in one process or in several processes, can write the same file. Every flush, and every line larger than the buffer, is a single `write` in append mode, so lines of different writers are not mixed. Rotation by size is protected by `flock`, so no line is lost when two writers rotate at the same time. If moving a rotated file fails, rotation stops there and nothing is overwritten.
+Several log instances, in one process or in several processes, can write the same file. Every flush, and every line larger than the buffer, is handed to the kernel by one `write` call in append mode, so lines of different writers are not mixed. The only exception is a short write (disk nearly full, a file size limit, an interrupted call): the rest goes out in a second call, and data of another writer may come in between. Rotation by size is protected by `flock`, so no line is lost when two writers rotate at the same time. If moving a rotated file fails, rotation stops there and nothing is overwritten.
 
 ### Exit
 
