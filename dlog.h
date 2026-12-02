@@ -145,6 +145,13 @@ extern dlog_t   *dlog_default;
 extern int       dlog_default_flag;
 
 /*
+ * check a level of dlog_default_flag. the flag can be changed at any time by
+ * dlog_level_up / dlog_level_down in another thread or a signal handler, so
+ * it is read by an atomic load, which is still a plain load instruction.
+ */
+# define dlog_flag_on(level) (__atomic_load_n(&dlog_default_flag, __ATOMIC_RELAXED) & (level))
+
+/*
  * if dlog_on_fatal is set, log_fatal call it as dlog_on_fatal("%s", message),
  * message longer than 4096 bytes is truncated.
  */
@@ -185,61 +192,61 @@ enum {
 } while (0)
 
 # define log_fatal(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_FATAL) { \
+    if (dlog_flag_on(DLOG_FATAL)) { \
         dlog_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_error(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_ERROR) { \
+    if (dlog_flag_on(DLOG_ERROR)) { \
         loga("[error]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_warn(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_WARN) { \
+    if (dlog_flag_on(DLOG_WARN)) { \
         loga("[warn]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_info(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_INFO) { \
+    if (dlog_flag_on(DLOG_INFO)) { \
         loga("[info]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_notice(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_NOTICE) { \
+    if (dlog_flag_on(DLOG_NOTICE)) { \
         loga("[notice]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_debug(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_DEBUG) { \
+    if (dlog_flag_on(DLOG_DEBUG)) { \
         loga("[debug]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_trace(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_TRACE) { \
+    if (dlog_flag_on(DLOG_TRACE)) { \
         loga("[trace]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_user1(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_USER1) { \
+    if (dlog_flag_on(DLOG_USER1)) { \
         loga("[user1]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_user2(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_USER2) { \
+    if (dlog_flag_on(DLOG_USER2)) { \
         loga("[user2]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
     } \
 } while (0)
 
 # define log_exception(fmt, args...) do { \
-    if (dlog_default_flag & DLOG_FATAL) { \
+    if (dlog_flag_on(DLOG_FATAL)) { \
         loga("[fatal]%s:%i(%s): " fmt , __FILE__, __LINE__, __func__, ##args); \
         if (dlog_default) { \
             dlog_backtrace(dlog_default); \

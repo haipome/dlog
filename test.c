@@ -584,6 +584,47 @@ static void test_multi_thread(void)
     check_mt_file("mt/size.log", "size");
 }
 
+static void *level_changer(void *arg)
+{
+    (void)arg;
+    int i;
+    for (i = 0; i < 20000; ++i) {
+        dlog_level_down();
+        dlog_level_up();
+    }
+    return NULL;
+}
+
+/* change the level in one thread while another thread is logging */
+static void test_level(void)
+{
+    printf("test_level\n");
+    dlog_default_flag = DLOG_FATAL | DLOG_ERROR;
+    dlog_level_up();
+    CHECK(dlog_default_flag == (DLOG_FATAL | DLOG_ERROR | DLOG_WARN));
+    dlog_level_down();
+    dlog_level_down();
+    CHECK(dlog_default_flag == DLOG_FATAL);
+
+    dlog_t *lp = dlog_init("level", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
+    dlog_default = lp;
+    dlog_default_flag = DLOG_FATAL | DLOG_ERROR | DLOG_WARN | DLOG_INFO;
+    pthread_t tid;
+    pthread_create(&tid, NULL, level_changer, NULL);
+    int i;
+    for (i = 0; i < 20000; ++i) {
+        log_error("error %d", i);
+        log_info("info %d", i);
+    }
+    pthread_join(tid, NULL);
+    CHECK(dlog_default_flag == (DLOG_FATAL | DLOG_ERROR | DLOG_WARN | DLOG_INFO));
+    dlog_fini(lp);
+
+    char *data = read_file("level.log", NULL);
+    CHECK(data && count_lines(data, "): error ") == 20000);
+    free(data);
+}
+
 static int fatal_called;
 static char fatal_msg[256];
 
@@ -781,6 +822,7 @@ int main(void)
     test_big_line_multi_process();
     test_time_boundary();
     test_multi_thread();
+    test_level();
     test_fatal();
     test_signal_flush();
     test_crash();

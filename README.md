@@ -156,6 +156,8 @@ void dlog_level_up(void);
 void dlog_level_down(void);
 ```
 
+`dlog_level_up` and `dlog_level_down` can be called while other threads are logging, for example from a signal handler of `SIGUSR1` / `SIGUSR2`: the macros read the flag with an atomic load.
+
 ### Flushing and checking
 
 ```c

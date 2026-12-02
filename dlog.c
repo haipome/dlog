@@ -1112,8 +1112,8 @@ void dlog_level_up(void)
     int i;
     for (i = 0; i <= 8; ++i) {
         int mask = 0x1 << i;
-        if ((dlog_default_flag & mask) == 0) {
-            dlog_default_flag |= mask;
+        if (!dlog_flag_on(mask)) {
+            __atomic_fetch_or(&dlog_default_flag, mask, __ATOMIC_RELAXED);
             break;
         }
     }
@@ -1124,8 +1124,8 @@ void dlog_level_down(void)
     int i;
     for (i = 8; i >= 0; --i) {
         int mask = 0x1 << i;
-        if (dlog_default_flag & mask) {
-            dlog_default_flag &= ~mask;
+        if (dlog_flag_on(mask)) {
+            __atomic_fetch_and(&dlog_default_flag, ~mask, __ATOMIC_RELAXED);
             break;
         }
     }
