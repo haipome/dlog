@@ -985,16 +985,22 @@ static int inner_dlog_server(dlog_t *log, char *buf, size_t size, struct sockadd
                 inet_ntoa(addr->sin_addr), ntohs(addr->sin_port));
         n = write_in_full(fd, addr_str, len);
         if (n < 0) {
+            /* keep the errno of write for the caller */
+            int err = errno;
             close(fd);
+            errno = err;
             return -3;
         }
     }
     n = write_in_full(fd, buf, size);
     if (n < 0) {
+        int err = errno;
         close(fd);
+        errno = err;
         return -4;
     }
-    close(fd);
+    if (close(fd) < 0)
+        return -5;
 
     return 0;
 }
