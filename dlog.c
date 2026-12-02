@@ -287,12 +287,18 @@ static int inner_shift_log(dlog_t *log)
         num = log->log_num - 1;
     }
 
+    /*
+     * stop at the first failure: if file i is not moved away, moving file
+     * i - 1 would replace it.
+     */
     for (i = num - 1; i >= 0; --i) {
         shift_path(log, path, sizeof(path), i);
         if (access(path, F_OK) == 0) {
             shift_path(log, new_path, sizeof(new_path), i + 1);
-            if (rename(path, new_path) < 0)
+            if (rename(path, new_path) < 0) {
                 ret = -1;
+                break;
+            }
         }
     }
 
@@ -322,9 +328,18 @@ static int shift_log(dlog_t *log)
      * still the file at this path and still full.
      */
     int fd = open(log->name, O_WRONLY | O_APPEND);
-    if (fd < 0)
-        return errno == ENOENT ? 0 : -1;
-    if (flock(fd, LOCK_EX) < 0) {
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return 0;
+        log->shift_fail_count += 1;
+        return -1;
+    }
+    int ret;
+    do {
+        ret = flock(fd, LOCK_EX);
+    } while (ret < 0 && errno == EINTR);
+    if (ret < 0) {
+        log->shift_fail_count += 1;
         close(fd);
         return -1;
     }
@@ -726,28 +741,36 @@ static ssize_t format_line(dlog_t *log, char *buf, size_t size, const char *fmt,
     return n + ret;
 }
 
-/* write a line which is larger than the buffer to log file directly */
-static int write_big_line(dlog_t *log, struct timeval *now, const char *fmt, va_list ap)
+/*
+ * write a line which is larger than the buffer to log file directly. len is
+ * the length of the line returned by format_line. the whole line is written
+ * by one write, so it is not mixed with lines of other processes.
+ */
+static int write_big_line(dlog_t *log, struct timeval *now, size_t len, const char *fmt, va_list ap)
 {
     shift_log(log);
     unlink_expire(log, now);
 
-    FILE *fp = fopen(log->name, "a");
-    if (fp == NULL) {
+    char *line = malloc(len + 1);
+    if (line == NULL) {
         log->fail_count += 1;
         return -2;
     }
+    if (format_line(log, line, len + 1, fmt, ap) != (ssize_t)len) {
+        free(line);
+        log->fail_count += 1;
+        return -2;
+    }
+    line[len] = '\n';
 
-    bool fail = false;
-    if (!log->no_timestamp && fprintf(fp, "[%s] ", log->time_str) < 0)
-        fail = true;
-    if (vfprintf(fp, fmt, ap) < 0)
-        fail = true;
-    if (fputc('\n', fp) == EOF)
-        fail = true;
-    if (fclose(fp) != 0)
-        fail = true;
-    if (fail) {
+    ssize_t n = -1;
+    int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT, 0664);
+    if (fd >= 0) {
+        n = write_in_full(fd, line, len + 1);
+        close(fd);
+    }
+    free(line);
+    if (n < 0) {
         log->fail_count += 1;
         return -2;
     }
@@ -785,7 +808,7 @@ static int inner_dlog(dlog_t *log, const char *fmt, va_list ap)
     if ((size_t)n >= cache_len) {
         /* the line is larger than the whole buffer */
         if (!log->remote_log)
-            return write_big_line(log, &now, fmt, ap);
+            return write_big_line(log, &now, n, fmt, ap);
 
         /* a udp datagram can't be larger, the line is truncated */
         log->buf[log->buf_len - 1] = '\n';

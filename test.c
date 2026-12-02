@@ -383,10 +383,16 @@ static void test_fail_count(void)
         dlog_fini(lp);
     }
 
-    /* shift fail: the first shifted file can't be replaced */
-    mkdir("sf.log.1", 0775);
-    touch("sf.log.1/file");
-    dlog_t *lp = dlog_init("sf", DLOG_SHIFT_BY_SIZE | DLOG_NO_CACHE, 100, 2, 0);
+    /*
+     * shift fail: sf.log.1 can't be moved to sf.log.2, so sf.log must not be
+     * moved to sf.log.1, which would replace it.
+     */
+    mkdir("sf.log.2", 0775);
+    touch("sf.log.2/file");
+    FILE *fp = fopen("sf.log.1", "w");
+    fprintf(fp, "old archive\n");
+    fclose(fp);
+    dlog_t *lp = dlog_init("sf", DLOG_SHIFT_BY_SIZE | DLOG_NO_CACHE, 100, 3, 0);
     int i;
     for (i = 0; i < 10; ++i)
         dlog(lp, "line %d 0123456789012345678901234567890123456789", i);
@@ -394,6 +400,68 @@ static void test_fail_count(void)
     dlog_fini(lp);
     char *data = read_file("sf.log", NULL);
     CHECK(data && count_lines(data, "] line ") == 10);
+    free(data);
+    data = read_file("sf.log.1", NULL);
+    CHECK(data && strcmp(data, "old archive\n") == 0);
+    free(data);
+}
+
+# define BIG_PROCESS 4
+# define BIG_LINE    40
+# define BIG_LEN     (80 * 1024)
+
+/* several processes write big lines to one file, every line must be complete */
+static void test_big_line_multi_process(void)
+{
+    printf("test_big_line_multi_process\n");
+    fflush(stdout);
+    pid_t pid[BIG_PROCESS];
+    int i;
+    for (i = 0; i < BIG_PROCESS; ++i) {
+        pid[i] = fork();
+        if (pid[i] < 0)
+            error(1, errno, "fork fail");
+        if (pid[i] == 0) {
+            dlog_t *lp = dlog_init("bigmp", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
+            char *msg = malloc(BIG_LEN + 1);
+            memset(msg, 'a' + i, BIG_LEN);
+            msg[BIG_LEN] = 0;
+            int j;
+            for (j = 0; j < BIG_LINE; ++j)
+                dlog(lp, "%s", msg);
+            dlog_fini(lp);
+            _exit(0);
+        }
+    }
+    for (i = 0; i < BIG_PROCESS; ++i) {
+        int status = 0;
+        waitpid(pid[i], &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    char *data = read_file("bigmp.log", NULL);
+    CHECK(data != NULL);
+    if (data == NULL)
+        return;
+    int total = 0, bad = 0;
+    char *line = data;
+    char *end;
+    while ((end = strchr(line, '\n')) != NULL) {
+        total += 1;
+        if (end - line != 29 + BIG_LEN || !is_timestamp(line)) {
+            bad += 1;
+        } else {
+            const char *p;
+            for (p = line + 29; p < end && *p == line[29]; ++p)
+                ;
+            if (p != end)
+                bad += 1;
+        }
+        line = end + 1;
+    }
+    CHECK(total == BIG_PROCESS * BIG_LINE);
+    CHECK(bad == 0);
+    CHECK(*line == 0);
     free(data);
 }
 
@@ -710,6 +778,7 @@ int main(void)
     test_expire_dst();
     test_same_path();
     test_fail_count();
+    test_big_line_multi_process();
     test_time_boundary();
     test_multi_thread();
     test_fatal();

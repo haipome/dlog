@@ -230,7 +230,7 @@ If a flush fails (disk full, permission, network error) the buffered lines are d
 
 ### Several writers of one file
 
-Several log instances, in one process or in several processes, can write the same file. Every flush is a single `write` in append mode, and rotation by size is protected by `flock`, so no line is lost when two writers rotate at the same time.
+Several log instances, in one process or in several processes, can write the same file. Every flush, and every line larger than the buffer, is a single `write` in append mode, so lines of different writers are not mixed. Rotation by size is protected by `flock`, so no line is lost when two writers rotate at the same time. If moving a rotated file fails, rotation stops there and nothing is overwritten.
 
 ### Exit
 
