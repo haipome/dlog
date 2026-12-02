@@ -6,7 +6,7 @@ A high-performance C logging library with buffered I/O, log rotation, log levels
 
 - **Buffered writes** — logs are accumulated in a 64 KB in-memory buffer and flushed every 10 ms or when the buffer reaches 32 KB, drastically reducing I/O syscalls compared to line-by-line file writes
 - **Log rotation** — rotate log files by size, minute, hour, or day; old files are renamed with index suffixes automatically
-- **Log expiration** — automatically delete log files older than a configurable retention period; the log directory is scanned, so files left over from a time the process was not running are removed too
+- **Log expiration** — automatically delete log files older than a configurable retention period; the log directory is scanned, so files left over from a time the process was not running are removed too. The period is counted by calendar, and the file of the current period is never deleted
 - **Nine log levels** — `FATAL`, `ERROR`, `WARN`, `INFO`, `NOTICE`, `DEBUG`, `TRACE`, `USER1`, `USER2`; levels can be toggled at runtime
 - **Remote UDP logging** — forward log messages to a remote `dlog_server` over UDP
 - **Thread-safe** — logging, checking and flushing are protected by a per-instance `pthread_mutex`; several instances can be used from several threads
@@ -220,11 +220,21 @@ The backtrace is appended to the log file without timestamps:
 
 The first lines are the handler itself; the crash is in the frame after the libc signal frame. Build with `-rdynamic` to get function names; `static` functions only show an address, resolve it with `addr2line -e app <address>`. A stack overflow needs an alternate signal stack (`sigaltstack`) for the handler to run at all.
 
-`dlog_flush_all_signal` writes each buffer to its log file and does nothing else. If the process keeps running after the handler, a line may be written twice.
+`dlog_flush_all_signal` only calls `open`, `write`, `close` and `sendto`; it takes no lock and modifies nothing. So the buffered lines are written again if the process keeps running after the handler, and if another thread is logging at that moment the last line may be incomplete.
+
+`dlog_backtrace_signal` is best effort: glibc does not guarantee `backtrace` to be async-signal-safe. dlog loads libgcc in advance and uses `backtrace_symbols_fd`, so nothing is allocated in the handler, but with a broken stack it may crash again. That is why the flush comes first.
 
 ### Flush failures
 
-If a flush fails (disk full, permission, network error) the buffered lines are dropped so the caller never blocks, and `log->fail_count` is incremented.
+If a flush fails (disk full, permission, network error) the buffered lines are dropped so the caller never blocks, and `log->fail_count` is incremented. If rotating a file fails, the lines are still written to the old file and `log->shift_fail_count` is incremented.
+
+### Several writers of one file
+
+Several log instances, in one process or in several processes, can write the same file. Every flush is a single `write` in append mode, and rotation by size is protected by `flock`, so no line is lost when two writers rotate at the same time.
+
+### Exit
+
+The `atexit` handler of dlog flushes every instance and turns the cache off, so lines logged later by other `atexit` handlers are written at once.
 
 ### Fatal callback
 

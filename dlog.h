@@ -52,6 +52,7 @@ typedef struct {
     time_t              time_sec;
     char                time_str[32];
     size_t              fail_count;     /* count of flush fail, the log in buffer is dropped */
+    size_t              shift_fail_count; /* count of shift fail, log is still written to the old file */
     int                 remote_log;
     int                 sockfd;
     struct sockaddr_in  addr;
@@ -100,8 +101,11 @@ void dlog_backtrace(dlog_t *log);
 
 /*
  * write stack backtrace to the log file in a signal handler like SIGSEGV, call
- * it after dlog_flush_all_signal. it only use async-signal-safe functions, the
- * lines have no timestamp. if log is NULL or a remote log, write to stderr.
+ * it after dlog_flush_all_signal. the lines have no timestamp. if log is NULL
+ * or a remote log, write to stderr.
+ * it is best effort: backtrace of glibc is not async-signal-safe by the
+ * standard. dlog loads libgcc in advance and uses backtrace_symbols_fd, so
+ * no malloc is called here, but if the stack is broken it may crash again.
  */
 void dlog_backtrace_signal(dlog_t *log);
 
@@ -114,9 +118,11 @@ void dlog_flush(dlog_t *log);
 void dlog_flush_all(void);
 
 /*
- * flush all log in a signal handler like SIGSEGV. it only use async-signal-safe
- * functions and never block on a lock, log may be written twice if the process
- * continue to run after the signal handler.
+ * flush all log in a signal handler like SIGSEGV. it only calls open, write,
+ * close and sendto, takes no lock and modifies nothing, so:
+ * 1. log is written twice if the process continue to run after the handler.
+ * 2. it is best effort: if another thread is logging or calling dlog_init /
+ *    dlog_fini at that moment, the last line may be incomplete.
  */
 void dlog_flush_all_signal(void);
 

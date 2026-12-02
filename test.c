@@ -267,10 +267,13 @@ static void test_time_boundary(void)
     strcpy(lp->name, old_name);
     lp->name_time = 0;
 
+    /* the minute may change while the line is logged */
+    char before_name[256], after_name[256];
+    min_name(before_name, sizeof(before_name), "edge", time(NULL), "");
     dlog(lp, "new line");
-    time_t end = time(NULL);
-    min_name(now_name, sizeof(now_name), "edge", end, "");
-    CHECK(strcmp(lp->name, now_name) == 0);
+    min_name(after_name, sizeof(after_name), "edge", time(NULL), "");
+    strcpy(now_name, lp->name);
+    CHECK(strcmp(now_name, before_name) == 0 || strcmp(now_name, after_name) == 0);
     dlog_fini(lp);
 
     char *data = read_file(old_name, NULL);
@@ -278,6 +281,151 @@ static void test_time_boundary(void)
     free(data);
     data = read_file(now_name, NULL);
     CHECK(data && count_lines(data, "] new line\n") == 1 && count_lines(data, "old line") == 0);
+    free(data);
+}
+
+/* expire at the end of daylight saving time: a day of 25 hours, an hour twice */
+static void test_expire_dst(void)
+{
+    printf("test_expire_dst\n");
+    mkdir("dst", 0775);
+    setenv("TZ", "America/New_York", 1);
+    tzset();
+
+    /* 2025-11-02 23:05 EST, 24 hours ago is 00:05 EDT of the same day */
+    struct timeval tv = { 1762142700, 0 };
+    touch("dst/day.20251102.log");
+    touch("dst/day.20251101.log");
+    touch("dst/day.20251031.log");
+    dlog_t *lp = dlog_init("dst/day", DLOG_SHIFT_BY_DAY, 0, 0, 1);
+    dlog(lp, "hello");
+    dlog_check(lp, &tv);
+    CHECK(exist("dst/day.20251102.log"));
+    CHECK(!exist("dst/day.20251101.log") && !exist("dst/day.20251031.log"));
+    dlog_fini(lp);
+
+    /* 2025-11-02 01:30 EST, one hour ago is 01:30 EDT, the same hour by name */
+    tv.tv_sec = 1762065000;
+    touch("dst/hour.2025110201.log");
+    touch("dst/hour.2025110200.log");
+    lp = dlog_init("dst/hour", DLOG_SHIFT_BY_HOUR, 0, 0, 1);
+    dlog(lp, "hello");
+    dlog_check(lp, &tv);
+    CHECK(exist("dst/hour.2025110201.log"));
+    CHECK(!exist("dst/hour.2025110200.log"));
+    dlog_fini(lp);
+
+    unsetenv("TZ");
+    tzset();
+}
+
+# define SAME_THREAD 4
+# define SAME_LINE   400
+
+static void *same_writer(void *arg)
+{
+    /* every thread has its own log object of the same file */
+    dlog_t *lp = dlog_init("same/log", DLOG_SHIFT_BY_SIZE | DLOG_NO_CACHE, 512, 0, 0);
+    long id = (long)arg;
+    int i;
+    for (i = 0; i < SAME_LINE; ++i)
+        dlog(lp, "same thread %ld line %d end", id, i);
+    dlog_fini(lp);
+    return NULL;
+}
+
+static void test_same_path(void)
+{
+    printf("test_same_path\n");
+    mkdir("same", 0775);
+    pthread_t tid[SAME_THREAD];
+    long i;
+    for (i = 0; i < SAME_THREAD; ++i)
+        pthread_create(&tid[i], NULL, same_writer, (void *)i);
+    for (i = 0; i < SAME_THREAD; ++i)
+        pthread_join(tid[i], NULL);
+
+    int total = 0;
+    for (i = 0; ; ++i) {
+        char name[64];
+        if (i)
+            snprintf(name, sizeof(name), "same/log.log.%ld", i);
+        else
+            snprintf(name, sizeof(name), "same/log.log");
+        char *data = read_file(name, NULL);
+        if (data == NULL)
+            break;
+        total += count_lines(data, " end\n");
+        free(data);
+    }
+    CHECK(total == SAME_THREAD * SAME_LINE);
+}
+
+static void test_fail_count(void)
+{
+    printf("test_fail_count\n");
+
+    /* write fail: the log file is /dev/full */
+    if (symlink("/dev/full", "full.log") == 0) {
+        dlog_t *lp = dlog_init("full", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
+        CHECK(lp != NULL);
+        dlog(lp, "small line");
+        dlog_flush(lp);
+        CHECK(lp->fail_count == 1);
+
+        size_t len = 80 * 1024;
+        char *msg = malloc(len + 1);
+        memset(msg, 'x', len);
+        msg[len] = 0;
+        CHECK(dlog(lp, "%s", msg) < 0);
+        CHECK(lp->fail_count == 2);
+        free(msg);
+        dlog_fini(lp);
+    }
+
+    /* shift fail: the first shifted file can't be replaced */
+    mkdir("sf.log.1", 0775);
+    touch("sf.log.1/file");
+    dlog_t *lp = dlog_init("sf", DLOG_SHIFT_BY_SIZE | DLOG_NO_CACHE, 100, 2, 0);
+    int i;
+    for (i = 0; i < 10; ++i)
+        dlog(lp, "line %d 0123456789012345678901234567890123456789", i);
+    CHECK(lp->shift_fail_count > 0 && lp->fail_count == 0);
+    dlog_fini(lp);
+    char *data = read_file("sf.log", NULL);
+    CHECK(data && count_lines(data, "] line ") == 10);
+    free(data);
+}
+
+static void log_at_exit(void)
+{
+    log_info("from atexit");
+}
+
+/* a atexit handler registered before dlog_init runs after the flush of dlog */
+static void test_atexit(void)
+{
+    printf("test_atexit\n");
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0)
+        error(1, errno, "fork fail");
+    if (pid == 0) {
+        atexit(log_at_exit);
+        dlog_default = dlog_init("atexit", DLOG_SHIFT_BY_SIZE, 0, 0, 0);
+        dlog_default_flag = DLOG_INFO;
+        log_info("from main");
+        dlog_default->last_write.tv_sec += 3600;
+        fclose(stdout);
+        exit(0);
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    char *data = read_file("atexit.log", NULL);
+    CHECK(data && count_lines(data, "): from main\n") == 1);
+    CHECK(data && count_lines(data, "): from atexit\n") == 1);
     free(data);
 }
 
@@ -427,8 +575,13 @@ static void test_signal_flush(void)
     data = read_file("signal.log", NULL);
     CHECK(data && count_lines(data, "] in buffer\n") == 1);
     free(data);
-    CHECK(lp->write_len == 0);
+
+    /* the signal flush modifies nothing, so the line is written again later */
+    CHECK(lp->write_len != 0);
     dlog_fini(lp);
+    data = read_file("signal.log", NULL);
+    CHECK(data && count_lines(data, "] in buffer\n") == 2);
+    free(data);
 }
 
 static void on_crash(int signo)
@@ -512,6 +665,17 @@ static void test_remote(void)
     memset(msg, 'x', len);
     msg[len] = 0;
 
+    /* flush in signal handler before any normal flush */
+    dlog(lp, "first");
+    signal(SIGUSR1, on_signal);
+    raise(SIGUSR1);
+    signal(SIGUSR1, SIG_DFL);
+    ssize_t first = recv(fd, buf, len, 0);
+    CHECK(first == 29 + 6 && memcmp(buf + 29, "first\n", 6) == 0);
+    dlog_flush(lp);
+    first = recv(fd, buf, len, 0);
+    CHECK(first == 29 + 6);
+
     dlog(lp, "small");
     dlog(lp, "%s", msg);
     dlog_flush(lp);
@@ -537,10 +701,15 @@ int main(void)
         error(1, errno, "create temp dir fail");
     printf("run in %s\n", dir);
 
+    /* must be the first: the child must call atexit before any dlog_init */
+    test_atexit();
     test_basic();
     test_big_line();
     test_shift_by_size();
     test_expire();
+    test_expire_dst();
+    test_same_path();
+    test_fail_count();
     test_time_boundary();
     test_multi_thread();
     test_fatal();

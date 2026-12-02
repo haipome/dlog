@@ -202,7 +202,18 @@ int main(int argc, char *argv[])
             if (n < 0)
                 continue;
 
-            dlog_server(lp, buf, n, log_addr ? &client : NULL);
+            if (dlog_server(lp, buf, n, log_addr ? &client : NULL) < 0) {
+                /* report at most once every 10 seconds */
+                static unsigned long fail_count;
+                static time_t last_report;
+                int err = errno;
+                time_t now = time(NULL);
+                fail_count += 1;
+                if (now - last_report >= 10) {
+                    fprintf(stderr, "write log fail: %s, total fail: %lu\n", strerror(err), fail_count);
+                    last_report = now;
+                }
+            }
         }
     }
 

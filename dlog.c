@@ -26,6 +26,7 @@
 # include <pthread.h>
 # include <sys/types.h>
 # include <sys/stat.h>
+# include <sys/file.h>
 # include <sys/time.h>
 # include <sys/socket.h>
 # include <netinet/in.h>
@@ -79,31 +80,28 @@ static void list_init(void)
 
     /*
      * backtrace is in libgcc, which is loaded (with malloc) when first used.
-     * load it now, so dlog_backtrace_signal is safe in a signal handler.
+     * load it now, so dlog_backtrace_signal doesn't do that in a signal handler.
      */
     void *stack[1];
     backtrace(stack, 1);
 }
 
 /* time part of log file name: YYYYMMDD[HH[MM]], return its length */
-static size_t log_stamp(char *str, size_t size, int type, time_t time)
+static size_t tm_stamp(char *str, size_t size, int type, const struct tm *t)
 {
-    struct tm t;
-    localtime_r(&time, &t);
-
     int n = 0;
     switch (type) {
     case DLOG_SHIFT_BY_MIN:
         n = snprintf(str, size, "%04d%02d%02d%02d%02d",
-                t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min);
+                t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
         break;
     case DLOG_SHIFT_BY_HOUR:
         n = snprintf(str, size, "%04d%02d%02d%02d",
-                t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour);
+                t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour);
         break;
     case DLOG_SHIFT_BY_DAY:
         n = snprintf(str, size, "%04d%02d%02d",
-                t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+                t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
         break;
     default:
         str[0] = 0;
@@ -111,6 +109,13 @@ static size_t log_stamp(char *str, size_t size, int type, time_t time)
     }
 
     return n;
+}
+
+static size_t log_stamp(char *str, size_t size, int type, time_t time)
+{
+    struct tm t;
+    localtime_r(&time, &t);
+    return tm_stamp(str, size, type, &t);
 }
 
 static void log_suffix(char *str, size_t size, int type, time_t time)
@@ -209,22 +214,39 @@ static void unlink_expire(dlog_t *log, struct timeval *now)
         return;
     log->last_unlink = now->tv_sec;
 
-    time_t unit;
+    /*
+     * expire time is keep_time min/hour/day ago by calendar, not by seconds:
+     * with daylight saving time a day can have 23 or 25 hours, and an hour
+     * can appear twice.
+     */
+    struct tm t;
+    time_t now_sec = now->tv_sec;
+    localtime_r(&now_sec, &t);
+    char current[sizeof(log->last_expire)];
+    tm_stamp(current, sizeof(current), log->shift_type, &t);
+
     switch (log->shift_type) {
     case DLOG_SHIFT_BY_MIN:
-        unit = 60;
+        t.tm_min -= log->keep_time;
         break;
     case DLOG_SHIFT_BY_HOUR:
-        unit = 3600;
+        t.tm_hour -= log->keep_time;
         break;
     default:
-        unit = 86400;
+        t.tm_mday -= log->keep_time;
         break;
     }
+    /* only normalize the fields, the result is still a local calendar time */
+    time_t expire_time = timegm(&t);
+    gmtime_r(&expire_time, &t);
+    char expire[sizeof(log->last_expire)];
+    size_t stamp_len = tm_stamp(expire, sizeof(expire), log->shift_type, &t);
+
+    /* never remove the log file of the current min/hour/day */
+    if (strcmp(expire, current) >= 0)
+        return;
 
     /* scan the directory only when the expire time move to a new min/hour/day */
-    char expire[sizeof(log->last_expire)];
-    size_t stamp_len = log_stamp(expire, sizeof(expire), log->shift_type, now->tv_sec - unit * log->keep_time);
     if (strcmp(expire, log->last_expire) == 0)
         return;
     strcpy(log->last_expire, expire);
@@ -243,14 +265,13 @@ static char *get_log_name(dlog_t *log, struct timeval *now)
 
 static int inner_shift_log(dlog_t *log)
 {
-    if (log->log_num == 1) {
-        unlink(log->name);
-        return 0;
-    }
+    if (log->log_num == 1)
+        return unlink(log->name);
 
     char path[PATH_MAX];
     char new_path[PATH_MAX];
     int  num = 0;
+    int  ret = 0;
     int  i;
 
     if (log->log_num == 0) {
@@ -270,11 +291,12 @@ static int inner_shift_log(dlog_t *log)
         shift_path(log, path, sizeof(path), i);
         if (access(path, F_OK) == 0) {
             shift_path(log, new_path, sizeof(new_path), i + 1);
-            rename(path, new_path);
+            if (rename(path, new_path) < 0)
+                ret = -1;
         }
     }
 
-    return 0;
+    return ret;
 }
 
 static int shift_log(dlog_t *log)
@@ -291,8 +313,30 @@ static int shift_log(dlog_t *log)
         }
     }
 
-    if (fs.st_size > 0 && (uint64_t)fs.st_size >= log->max_size)
-        inner_shift_log(log);
+    if (fs.st_size <= 0 || (uint64_t)fs.st_size < log->max_size)
+        return 0;
+
+    /*
+     * another log object or another process may write the same file and
+     * shift it at the same time. lock the file, and shift only if it is
+     * still the file at this path and still full.
+     */
+    int fd = open(log->name, O_WRONLY | O_APPEND);
+    if (fd < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    struct stat fs_fd;
+    if (fstat(fd, &fs_fd) == 0 && stat(log->name, &fs) == 0 &&
+            fs_fd.st_dev == fs.st_dev && fs_fd.st_ino == fs.st_ino &&
+            (uint64_t)fs.st_size >= log->max_size) {
+        if (inner_shift_log(log) < 0)
+            log->shift_fail_count += 1;
+    }
+    close(fd);
 
     return 0;
 }
@@ -406,8 +450,8 @@ static void set_log_name(dlog_t *log, struct timeval *now)
 
 /*
  * write the buffer out with async-signal-safe functions only: no shift, no
- * expire, no time function. the log
- * object is not modified, so it can be used when log->lock is not held.
+ * expire, no time function, no lock. the log object is not modified, so it
+ * can be used when log->lock is not held.
  */
 static void flush_raw(dlog_t *log)
 {
@@ -433,9 +477,23 @@ static void dlog_atexit(void)
 {
     /*
      * only flush, don't free: other atexit handlers and other threads which
-     * are still running may log after this.
+     * are still running may log after this, and nobody will flush for them,
+     * so from now on every line is written at once.
      */
-    dlog_flush(NULL);
+    struct timeval now;
+    gettimeofday(&now, NULL);
+
+    bool locked = (pthread_mutex_lock(&list_lock) == 0);
+    dlog_t *log;
+    for (log = log_list_head; log; log = (dlog_t *)log->next) {
+        if (pthread_mutex_lock(&log->lock) == 0) {
+            log->no_cache = 1;
+            flush_log(log, &now);
+            pthread_mutex_unlock(&log->lock);
+        }
+    }
+    if (locked)
+        pthread_mutex_unlock(&list_lock);
 }
 
 static void *dlog_free(dlog_t *log)
@@ -536,6 +594,10 @@ dlog_t *dlog_init(const char *base_name, int flag, size_t max_size, int log_num,
     log->buf = malloc(WRITE_BUFFER_LEN);
     if (log->buf == NULL)
         return dlog_free(log);
+
+    /* create the socket now, so the first lines can be sent in a signal handler */
+    if (remote_log)
+        log->sockfd = socket(AF_INET, SOCK_DGRAM, 0);
 
     log->shift_type   = flag;
     log->no_cache     = no_cache;
@@ -667,20 +729,28 @@ static ssize_t format_line(dlog_t *log, char *buf, size_t size, const char *fmt,
 /* write a line which is larger than the buffer to log file directly */
 static int write_big_line(dlog_t *log, struct timeval *now, const char *fmt, va_list ap)
 {
-    (void)now;
     shift_log(log);
+    unlink_expire(log, now);
 
     FILE *fp = fopen(log->name, "a");
     if (fp == NULL) {
         log->fail_count += 1;
         return -2;
     }
-    if (!log->no_timestamp) {
-        fprintf(fp, "[%s] ", log->time_str);
+
+    bool fail = false;
+    if (!log->no_timestamp && fprintf(fp, "[%s] ", log->time_str) < 0)
+        fail = true;
+    if (vfprintf(fp, fmt, ap) < 0)
+        fail = true;
+    if (fputc('\n', fp) == EOF)
+        fail = true;
+    if (fclose(fp) != 0)
+        fail = true;
+    if (fail) {
+        log->fail_count += 1;
+        return -2;
     }
-    vfprintf(fp, fmt, ap);
-    fprintf(fp, "\n");
-    fclose(fp);
 
     return 0;
 }
@@ -1075,15 +1145,13 @@ void dlog_flush_all(void)
 
 void dlog_flush_all_signal(void)
 {
+    /*
+     * no lock and nothing is modified: pthread functions are not
+     * async-signal-safe, and the crashed thread may hold any of the locks.
+     */
     dlog_t *log;
     for (log = log_list_head; log; log = (dlog_t *)log->next) {
-        if (pthread_mutex_trylock(&log->lock) == 0) {
-            flush_raw(log);
-            log->write_len = 0;
-            pthread_mutex_unlock(&log->lock);
-        } else {
-            flush_raw(log);
-        }
+        flush_raw(log);
     }
 }
 
